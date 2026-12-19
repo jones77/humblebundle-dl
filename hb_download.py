@@ -26,6 +26,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 DEFAULT_COOKIE_FILE = os.path.expanduser("~/.config/humblebundle/cookie")
+DEFAULT_MANIFEST_FILE = os.path.expanduser("~/.config/humblebundle/manifest.json")
 HUMBLE_CLI = "humble-cli"
 
 
@@ -175,10 +176,40 @@ def parse_mhtml(path: str) -> Bundle:
     return Bundle(name=name, key=key, files=files)
 
 
-def load_manifest(mhtml_dir: str) -> list[Bundle]:
-    """Parse every *.mhtml in mhtml_dir, sorted by bundle name."""
-    paths = glob.glob(os.path.join(mhtml_dir, "*.mhtml"))
-    return sorted((parse_mhtml(p) for p in paths), key=lambda b: b.name)
+def save_manifest(path: str, bundles: list[Bundle]) -> None:
+    """Write the manifest cache: one {"name", "key", "files"} row per bundle.
+
+    The cache holds purchase uuids, so it is private like the cookie file
+    (design decision, spec 2026-12-19-cookie-driven-library-fetch): the
+    file is created with mode 0600 via os.open (no transient world-readable
+    window), then chmod'd again to correct a pre-existing file with a wrong
+    mode. The parent directory is created on demand because
+    ~/.config/humblebundle/ may not exist on a fresh machine.
+    """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump([{"name": b.name, "key": b.key,
+                    "files": [{"fmt": f.fmt, "size_mb": f.size_mb}
+                              for f in b.files]}
+                   for b in bundles], fh)
+    os.chmod(path, 0o600)
+
+
+def load_manifest(path: str) -> list[Bundle]:
+    """Read the JSON manifest cache written by save_manifest.
+
+    Rebuilds real Bundle/FileEntry objects. Replaces the old
+    glob-over-*.mhtml loader of the same name (Task 3 ruling: one
+    load_manifest, the JSON one). A corrupt cache tracebacks on purpose;
+    the user re-runs --refresh to rebuild it.
+    """
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    return [Bundle(name=b["name"], key=b["key"],
+                   files=[FileEntry(fmt=f["fmt"], size_mb=f["size_mb"])
+                          for f in b["files"]])
+            for b in data]
 
 
 def expected_counts(bundle: Bundle) -> dict[str, int]:

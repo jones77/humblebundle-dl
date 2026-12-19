@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hb_download import parse_mhtml, load_manifest, expected_counts
+from hb_download import save_manifest, DEFAULT_MANIFEST_FILE
 from hb_download import counts_from_html
 from hb_download import _http_get, fetch_library, fill_counts
 from hb_download import get_cookie, ensure_humble_cli
@@ -166,6 +167,33 @@ class TestFetchLayer(unittest.TestCase):
         with mock.patch("hb_download._http_get", return_value=body):
             bundles = fetch_library("ory_session_a=VAL")
         self.assertEqual(bundles[0].name, "Capcom Cup_ Fighters")
+
+
+class TestManifest(unittest.TestCase):
+    def test_save_load_roundtrip(self):
+        bundles = [Bundle("Math", "11111111-2222-3333-4444-555555555555",
+                          [FileEntry("PDF", 11.8), FileEntry("EPUB", 8.6)])]
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "manifest.json")
+            save_manifest(p, bundles)
+            loaded = load_manifest(p)
+        self.assertEqual(loaded[0].name, "Math")
+        self.assertEqual(loaded[0].key, bundles[0].key)
+        self.assertEqual(expected_counts(loaded[0]), {"PDF": 1, "EPUB": 1})
+
+    def test_manifest_contains_no_cookie(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "manifest.json")
+            save_manifest(p, [Bundle("n", "k", [])])
+            self.assertNotIn("ory_session_", open(p).read())
+
+    def test_manifest_file_mode_600(self):
+        # Design decision: the manifest cache holds purchase uuids; keep it
+        # private next to the cookie (mode 0600).
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "manifest.json")
+            save_manifest(p, [Bundle("n", "k", [])])
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
 
 
 class TestManifestSynthetic(unittest.TestCase):
