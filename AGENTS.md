@@ -8,12 +8,12 @@ tests, or the workflow.
 
 A thin Python wrapper around the Go CLI
 [smbl64/humble-cli](https://github.com/smbl64/humble-cli). The wrapper adds:
-manifest parsing from saved library pages, cookie resolution, per-bundle
-output layout, verification, and a re-run-safe flow. It deliberately does not
-reimplement Humble auth or URL signing.
+a cookie-driven library fetch (`--refresh`) with a manifest cache, cookie
+resolution, per-bundle output layout, verification, and a re-run-safe flow.
+It deliberately does not reimplement Humble auth or URL signing.
 
 - Python 3 stdlib only. No pip dependencies (design decision — keep it that
-  way; `subprocess`, `quopri`, `unittest`).
+  way; `urllib.request`, `json`, `subprocess`, `unittest`).
 - Linux. Tested on Python 3.14, `go install` humble-cli at v2 commit
   `8980443` with `patches/0001-*.patch` applied.
 
@@ -29,19 +29,19 @@ reimplement Humble auth or URL signing.
 - Library URLs are `https://www.humblebundle.com/home/library/<uuid>`.
   The uuid is **per user, per purchase** — not a product id, and different
   for two users who bought the same bundle. Never publish real uuids.
-- Library pages are Next.js RSC pages (~1.4 MB): data rides in
-  `self.__next_f.push(...)` script rows with quoted-printable-safe bytes.
-  Observed: the payload varies per fetch — even product membership. Treat any
-  single fetch as flaky input, and design for re-run, not retry-perfect once.
+- Library pages are Next.js RSC pages: data rides in
+  `self.__next_f.push(...)` script rows. Observed: the payload varies per
+  fetch — even product membership. Treat any single fetch as flaky input,
+  and design for re-run, not retry-perfect once.
 - Download URLs are signed at click time by a server action
   (`getSignedUrlsForEntitlements`); its id changes with each deploy.
   humble-cli discovers it from the page's JS chunks at runtime
   (`createServerReference("<40-64 hex>", ...)` regex). If the site layout
   changes, update humble-cli first — do not move signing logic into this
   wrapper.
-- The saved pages contain **no** download URLs. A script run against an
-  `.mhtml` snapshot can build the manifest, never fetch files. That is why
-  the wrapper orchestrates humble-cli instead of parsing URLs out.
+- The fetched pages contain **no** download URLs. `--refresh` builds the
+  manifest, never fetches files. That is why the wrapper orchestrates
+  humble-cli instead of parsing URLs out.
 
 ## Hard-won facts about humble-cli
 
@@ -53,9 +53,10 @@ reimplement Humble auth or URL signing.
 - There is no `--out`/`-o` flag. It writes under its process cwd.
   Default: `<BundleHumanName>/<ProductHumanName>/<file>`. With `-c`
   (cur-dir): `<ProductHumanName>/<file>`. The wrapper uses `-c` and sets cwd
-  to a per-bundle folder named from the `.mhtml` stem. Do not "simplify" this
-  by dropping `-c`: the site's bundle name is not ours and may contain
-  characters that differ from the snapshot stem.
+  to a per-bundle folder named from the sanitized bundle title (the index
+  title with `:` replaced by `_`). Do not "simplify" this by dropping `-c`:
+  the wrapper must own the folder name so verification and folder continuity
+  stay deterministic.
 - The saved filename is the last path segment of the signed URL, so real
   extensions (`.pdf`, `.cbz`, ...) survive. Verification counts by extension.
 - Format filtering (`-f`) is case-insensitive at both the product level
@@ -79,18 +80,34 @@ reimplement Humble auth or URL signing.
   ./cmd/humble-cli`; the release tag injection only runs in the tagged
   build path. Not a problem; do not "fix" version detection on it.
 
-## MHTML parsing details (why the parser looks odd)
+## Fetch and manifest details (why the code looks odd)
 
-- Chrome snapshots are `multipart/related` with a quoted
-  `boundary="..."` header. The manifest lives in the *largest*
-  `text/html` part whose `Content-Transfer-Encoding` is `quoted-printable`.
-- Format+size tokens ("PDF (11.8 MB)") only appear after QP-decoding and
-  stripping HTML tags. A regex on the raw file matches nothing. QP soft line
-  breaks (`=` at EOL) are why `quopri.decodestring` is mandatory, not
-  optional cleanup.
+- Input is the session cookie only. `--refresh` GETs
+  `https://www.humblebundle.com/home/library` (the bundle list) plus each
+  `/home/library/<uuid>` detail page, then writes
+  `~/.config/humblebundle/manifest.json` (JSON: name/key/files per bundle,
+  mode 0600, no cookie inside). Normal runs and offline `--dry-run` read
+  that cache; a missing cache exits 2 with a "run `--refresh`" hint.
+- The index lists every purchase in its `bundleItems` flight data as
+  `\"id\":\"<uuid>\",\"title\":\"...\",\"subTitle` rows. The title capture
+  must not cross the `\",\"` field boundary: non-bundle id+title objects
+  sit earlier in the page, and a naive capture bridges ~93 KB of flight
+  rows and crashes `json.loads` (live evidence 2026-12-19).
+- Fetched titles carry `:`. The old snapshot stems and download folders
+  have `_` there (Chrome Save-As made that substitution). `fetch_library`
+  replaces `:` with `_` so existing folders are detected, not re-downloaded.
+- Per-fetch flakiness (previously a snapshot-parser note) now applies to
+  `--refresh`: a bad render can undercount a bundle; re-run `--refresh`.
+- The old MHTML machinery (boundary split, quoted-printable decode) is
+  gone. Counts come from `counts_from_html` on the fetched detail page:
+  strip tags, collapse whitespace, run the `FMT (N MB|GB)` regex.
 - The page also contains "Select download type EPUB" text without a size —
   the `(N[.N] MB|GB)` requirement is what keeps those out of counts.
 - GB sizes exist; they convert x1024 to MB (`size_mb` is always megabytes).
+- Keys-only purchases (a detail page with no size tokens — e.g. Capcom
+  Cup, the Godot courses, Earthsea) print
+  `<name>: no downloadable files; skipped` by design. Do not turn that
+  into an error.
 
 ## Invariants — breaking these is a bug
 
@@ -98,17 +115,20 @@ reimplement Humble auth or URL signing.
    `test_auth_failure_exits_2_without_leaking_cookie` enforces the message
    rule; keep it passing.
 2. `*.mhtml` files are personal data (uuids + purchase list). They are
-   git-ignored, and tests must not hard-code any bundle key — derive keys
-   from a parsed snapshot (see `MATH_KEY` in the tests). When adding tests
-   against real snapshots, `skipUnless(HAS_SNAPSHOTS, ...)` them so the
-   public repo still runs green.
+   git-ignored and no longer the input; treat any that remain as a
+   personal archive. The manifest cache
+   (`~/.config/humblebundle/manifest.json`) is personal data too (uuids +
+   purchase list); it lives outside the repo. Tests must not hard-code any
+   real bundle key — the suite uses a synthetic uuid (`KEY` in the tests).
 3. Output goes outside the repo by default (`~/humblebundle-downloads`).
    Never let downloads land inside a git working tree.
 4. Humble's ToS forbid faster-than-human automation. Keep humble-cli serial
    defaults; no parallel bundle or file downloads.
 5. Exit codes: 0 fully verified, 1 anything missing/failed, 2 setup errors
-   (cookie, tool, bad `--bundle`/`--formats`). `--dry-run` returns 0 without
-   auth or network (it only probes `humble-cli --version`, locally).
+   (cookie, tool, bad `--bundle`/`--formats`, missing manifest — hint: run
+   `--refresh` — empty library fetch from an expired cookie, unknown or
+   ambiguous `--bundle`). `--dry-run` returns 0 without auth, cookie, tool
+   check, or network (it reads the cache only).
 6. Verification caps found at expected per format
    (`min(found, expected)`): extra files must not mask missing ones.
    Verification considers only the formats the user requested via
@@ -118,10 +138,10 @@ reimplement Humble auth or URL signing.
 
 Add a new purchase:
 
-1. Browser -> `/home/library/<uuid>` of the purchase -> Ctrl+S -> "Webpage,
-   Single File" -> save as `<Bundle Name>.mhtml` next to `hb_download.py`.
+1. `python3 hb_download.py --refresh` — fetch the live library into the
+   cache. The index enumerates new purchases by itself.
 2. `python3 hb_download.py --dry-run` — confirm the new bundle and its
-   per-format counts appear.
+   per-format counts appear (offline).
 3. `python3 hb_download.py` — downloads; already-present files skip.
 4. Re-run until `OK` for every bundle (per-file signature gaps vary per
    render, so repeats converge).
@@ -145,9 +165,10 @@ partial-`signedUrls` fix landed upstream (search its issues for
 python3 -m unittest discover -s tests -q
 ```
 
-Must pass with zero snapshots present (public CI expectation: 15 tests run,
-8 skip) and fully with snapshots (all 23 run). Test additions follow strict
-RED→GREEN: watch each test fail before implementing.
+Must pass everywhere: 37 tests, 0 failures, 0 skips. No snapshot-dependent
+tests remain; the suite builds synthetic fixtures and needs no cookie, no
+network, and no `.mhtml` files. Test additions follow strict RED→GREEN: watch
+each test fail before implementing.
 
 ## Known deferred items (not bugs to "discover")
 
@@ -155,8 +176,7 @@ RED→GREEN: watch each test fail before implementing.
   that exits non-zero on `--version`.
 - The size regex accepts degenerate tokens like `(1.2.3 MB)`;
   `float()` would crash on one.
-- Tag-stripping keeps `<script>` text; a future page revision embedding a
-  literal "PDF (12 MB)" string in JS would inflate a manifest. The email
-  module (`email.message_from_bytes`) would be the robust parser if this
-  ever bites.
+- Tag-stripping keeps `<script>` text; a page revision embedding a literal
+  "PDF (12 MB)" string in JS would inflate counts. Dropping
+  `<script>`/`<style>` text before regexing is the fix if this ever bites.
 - Per-file size verification was cut from v1; counts are per format only.

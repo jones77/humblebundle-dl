@@ -2,8 +2,8 @@
 
 Re-runnable Humble Bundle downloader. `hb_download.py` wraps the
 [humble-cli](https://github.com/smbl64/humble-cli) Go CLI and verifies every
-DRM-free file (PDF, EPUB, CBZ, CBR, CB7, MOBI) against your own library-page
-snapshots.
+DRM-free file (PDF, EPUB, CBZ, CBR, CB7, MOBI) against your own Humble
+library.
 
 Works with Humble's post-Nov-2026 site (Next.js rebuild, Ory Kratos login).
 The old `_simpleauth_sess` API tools are dead; this tool uses the
@@ -11,22 +11,25 @@ The old `_simpleauth_sess` API tools are dead; this tool uses the
 
 ## How it works
 
-1. You save each purchased bundle's library page as an `.mhtml` snapshot.
-   The snapshot is the manifest: the script reads the bundle key and the
-   item/format list from it. No separate manifest to maintain.
+1. You supply the session cookie. `--refresh` fetches the library index and
+   every bundle page with that cookie, then writes a manifest cache
+   (`~/.config/humblebundle/manifest.json`). No pages to save by hand.
 2. The script runs `humble-cli download <key>` per bundle. humble-cli
    handles auth, signed-URL discovery, skipping complete files, and
    resuming partial ones.
 3. After each bundle, the script counts downloaded files per format against
-   the snapshot and prints `OK (n/n)` or `MISSING n`.
-4. Run it again any time: it is safe and fast. New snapshot added to the
-   directory -> downloaded on the next run.
+   the cache and prints `OK (n/n)` or `MISSING n`.
+4. Run it again any time: it is safe and fast. A new purchase shows up on
+   the next `--refresh`; already-complete files skip.
 
 > **Privacy note:** library URLs look like
 > `https://www.humblebundle.com/home/library/<your-item-uuid>`. The uuid is
-> per user and per purchase, and the page requires your login. It is not a
-> shared identifier — never commit or share real `.mhtml` snapshots. This
-> repository ignores `*.mhtml` and its tests run without any snapshot.
+> per user and per purchase, and the page requires your login. The cookie
+> and the manifest cache are personal data: the cache stores those uuids
+> and your purchase list. Never commit or share them. The cache lives
+> outside the repo, next to the cookie, with mode 0600. Old `.mhtml`
+> snapshots, if you kept any, are personal data too; this repository
+> ignores `*.mhtml`.
 
 ## Setup
 
@@ -47,22 +50,30 @@ printf '%s\n' 'ory_session_XXXXX=PASTE_VALUE' > ~/.config/humblebundle/cookie
 chmod 600 ~/.config/humblebundle/cookie
 ```
 
-Save your bundle pages as `<Bundle Name>.mhtml` in this directory (Chrome:
-Ctrl+S -> "Web Page, Single File (MHTML)"; the file must land next to
-`hb_download.py`).
+Build the manifest cache once, and again after any new purchase:
+
+```bash
+python3 hb_download.py --refresh
+```
 
 ## Use
 
 ```bash
-python3 hb_download.py --dry-run          # show the plan, no network
-python3 hb_download.py                    # download + verify everything
-python3 hb_download.py --bundle <KEY>     # one bundle
+python3 hb_download.py --refresh               # fetch the library; rebuild the cache
+python3 hb_download.py --dry-run               # show the plan; offline, no cookie
+python3 hb_download.py                         # download + verify everything
+python3 hb_download.py --bundle <key-or-name>  # one bundle (exact key or name substring)
 python3 hb_download.py --formats pdf,epub --out ~/books
 ```
 
 Cookie resolution order: `--cookie`, `HB_COOKIE`, `--cookie-file`,
-`~/.config/humblebundle/cookie`. Exit codes: 0 everything verified,
-1 something missing, 2 bad setup (no/legacy cookie, tool absent).
+`~/.config/humblebundle/cookie`. `--refresh` needs the cookie. A normal run
+takes the plan from the cache and uses the cookie only for humble-cli auth.
+`--dry-run` needs no cookie and no network. Key-only purchases (no
+downloadable files) are reported and skipped. Exit codes: 0 everything
+verified, 1 something missing, 2 bad setup (no/legacy cookie, tool absent,
+missing cache — run `--refresh` first — unknown or ambiguous `--bundle`,
+empty library fetch).
 
 ## Required local patch to humble-cli (as of 2026-12-19, v2 commit 8980443)
 
@@ -90,8 +101,8 @@ Stdlib only:
 python3 -m unittest discover -s tests -q
 ```
 
-Tests build synthetic MHTML fixtures on the fly; if you have real snapshots
-present, extra tests run against them and skip automatically otherwise.
+37 tests, 0 skips. They build synthetic HTML and flight-data fixtures on
+the fly; they need no cookie, no network, and no snapshots.
 
 ## Humble ToS
 
