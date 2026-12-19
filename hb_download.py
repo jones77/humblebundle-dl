@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Re-runnable Humble Bundle downloader (wrapper around humble-cli).
+
+See docs/superpowers/plans/2026-12-18-humble-bundle-script.md for the design
+and the Task 1 spike findings on humble-cli behavior.
+
+Note (Task 1 evidence): humble-cli aborts the CURRENT bundle at the first
+file that still fails after its retries; later items in that bundle wait for
+the next run. Re-running resumes, and `humble-cli download -i 1-5` can skip
+a permanently broken item manually. The wrapper still reports how many files
+landed before the abort.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import quopri
+import re
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import dataclass, field, replace
+
+DEFAULT_COOKIE_FILE = os.path.expanduser("~/.config/humblebundle/cookie")
+HUMBLE_CLI = "humble-cli"
+
+
+@dataclass
+class FileEntry:
+    fmt: str          # "PDF" | "EPUB" | "CBZ" | "CBR" | "CB7" | "MOBI" | ...
+    size_mb: float
+
+
+@dataclass
+class Bundle:
+    name: str         # mhtml filename without ".mhtml"
+    key: str          # library uuid from Snapshot-Content-Location
+    files: list[FileEntry] = field(default_factory=list)
+
+
+# "PDF (11.8 MB)" / "EPUB (1.2 GB)" tokens, the exact shape seen in the
+# library pages (Task 1/2 evidence).
+_SIZE_RE = re.compile(
+    r"(\bPDF|\bEPUB|\bCBZ|\bCBR|\bCB7|\bMOBI)\s+\(\s*([0-9.]+)\s*(MB|GB)"
+)
+
+
+def _split_mhtml(raw: bytes) -> list[bytes]:
+    """Split an MHTML snapshot on its declared MIME boundary."""
+    m = re.search(rb'boundary="([^"]+)"', raw)
+    if not m:
+        return [raw]
+    return raw.split(b"--" + m.group(1))
+
+
+def _html_part(parts: list[bytes]) -> bytes:
+    """Return the largest text/html part with quoted-printable encoding."""
+    best = b""
+    for part in parts:
+        head, sep, body = part.partition(b"\r\n\r\n")
+        if not sep:
+            head, sep, body = part.partition(b"\n\n")
+        head_l = head.lower()
+        if b"text/html" in head_l and b"quoted-printable" in head_l:
+            if len(body) > len(best):
+                best = body
+    return best
+
+
+def parse_mhtml(path: str) -> Bundle:
+    """Parse a saved library-page snapshot into a Bundle manifest entry."""
+    name = os.path.basename(path)
+    if name.endswith(".mhtml"):
+        name = name[: -len(".mhtml")]
+    with open(path, "rb") as fh:
+        raw = fh.read()
+
+    m = re.search(rb"Snapshot-Content-Location:\s*\S*/([0-9a-fA-F-]+)", raw)
+    key = m.group(1).decode() if m else ""
+
+    body = _html_part(_split_mhtml(raw))
+    html = quopri.decodestring(body).decode("utf-8", "replace")
+    text = re.sub(r"<[^>]*>", " ", html)
+    text = re.sub(r"\s+", " ", text)
+
+    files: list[FileEntry] = []
+    for fmt, size, unit in _SIZE_RE.findall(text):
+        mb = float(size) * (1024.0 if unit == "GB" else 1.0)
+        files.append(FileEntry(fmt=fmt, size_mb=mb))
+    return Bundle(name=name, key=key, files=files)
+
+
+def load_manifest(mhtml_dir: str) -> list[Bundle]:
+    """Parse every *.mhtml in mhtml_dir, sorted by bundle name."""
+    paths = glob.glob(os.path.join(mhtml_dir, "*.mhtml"))
+    return sorted((parse_mhtml(p) for p in paths), key=lambda b: b.name)
+
+
+def expected_counts(bundle: Bundle) -> dict[str, int]:
+    """Tally the bundle's manifest by format: {"PDF": 19, "EPUB": 18}."""
+    return dict(Counter(f.fmt for f in bundle.files))
+
+
+def _read_cookie_file(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        print(f"error: cannot read cookie file: {path}")
+        sys.exit(2)
+
+
+def get_cookie(cookie_arg: str | None, cookie_file: str | None,
+               env: dict[str, str]) -> str:
+    """Resolve the session cookie.
+
+    Precedence: cookie_arg > env["HB_COOKIE"] > cookie_file >
+    ~/.config/humblebundle/cookie. The value must be "NAME=VALUE" with the
+    ory_session_ prefix: Task 1 evidence (humble-cli auth --help) shows a
+    bare value is sent as the dead legacy _simpleauth_sess cookie.
+    """
+    value = None
+    if cookie_arg:
+        value = cookie_arg
+    elif env.get("HB_COOKIE"):
+        value = env["HB_COOKIE"]
+    elif cookie_file:
+        value = _read_cookie_file(cookie_file)
+    elif os.path.exists(DEFAULT_COOKIE_FILE):
+        value = _read_cookie_file(DEFAULT_COOKIE_FILE)
+
+    if not value:
+        print("error: no cookie found. Supply --cookie, --cookie-file, "
+              "HB_COOKIE, or " + DEFAULT_COOKIE_FILE)
+        sys.exit(2)
+
+    value = value.strip()
+    if "=" not in value or not value.startswith("ory_session_"):
+        print("error: cookie must be 'ory_session_<suffix>=<value>'.")
+        print("humble-cli sends a bare value as the legacy _simpleauth_sess "
+              "cookie, which Humble retired with the Nov 2026 site rebuild.")
+        sys.exit(2)
+    return value
+
+
+def verify_bundle(bundle: Bundle, outdir: str) -> tuple[int, int]:
+    """Count downloaded files in the bundle's output folder vs the manifest.
+
+    outdir is the per-bundle folder (main composes <out>/<bundle name>; the
+    Task 1 spike shows humble-cli writes <Product>/<file> trees under its
+    cwd). Counts consider only extensions among the bundle's formats, so
+    stray files never inflate a result. Returns (found, expected).
+    """
+    expected = expected_counts(bundle)
+    found: Counter = Counter()
+    for root, _dirs, files in os.walk(outdir):
+        for fn in files:
+            ext = os.path.splitext(fn)[1].lstrip(".").upper()
+            if ext in expected:
+                found[ext] += 1
+    # Cap each format at its expected count: over-downloaded files (stray or
+    # renamed products) must not mask missing files in another format.
+    return (sum(min(found[fmt], expected[fmt]) for fmt in expected),
+            sum(expected.values()))
+
+
+def ensure_humble_cli() -> str:
+    """Check humble-cli is installed; print the install hint and exit 2 if not."""
+    try:
+        subprocess.run([HUMBLE_CLI, "--version"], capture_output=True, check=True)
+    except FileNotFoundError:
+        print(f"error: '{HUMBLE_CLI}' not found on PATH.")
+        print("Install it with: go install "
+              "github.com/smbl64/humble-cli/v2/cmd/humble-cli@latest")
+        sys.exit(2)
+    return HUMBLE_CLI
+
+
+def run_download(bundle: Bundle, outdir: str, formats: list[str]) -> None:
+    """Download one bundle with humble-cli, rooted at outdir.
+
+    Task 1 spike evidence (github.com/smbl64/humble-cli):
+    - No --out flag exists; the tool writes under its cwd. -c (--cur-dir)
+      suppresses the extra <BundleHumanName> level, so outdir stays the
+      per-bundle folder the wrapper chose (deterministic for verification).
+    - Idempotency is the tool's: files at full size are skipped
+      ("Nothing to do. File already exists."), partial ones resume via
+      Range, stale partials (HTTP 416) restart. Re-running is safe.
+    - -f is case-insensitive; one -f per format.
+    """
+    cmd = [HUMBLE_CLI, "download", bundle.key, "-c"]
+    for fmt in formats:
+        cmd += ["-f", fmt]
+    subprocess.run(cmd, cwd=outdir, check=True)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(
+        description="Re-runnable Humble Bundle downloader (humble-cli wrapper). "
+                    "The .mhtml library snapshots next to this script are the "
+                    "manifest.")
+    ap.add_argument("--cookie", help="ory_session_<suffix>=<value>")
+    ap.add_argument("--cookie-file", help="file containing the cookie")
+    ap.add_argument("--out", default="~/humblebundle-downloads",
+                    help="output directory (default %(default)s)")
+    ap.add_argument("--formats", default="pdf,epub,cbz,cbr,cb7,mobi",
+                    help="comma-separated formats (default %(default)s)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="print the plan; no auth, no network")
+    ap.add_argument("--bundle", metavar="KEY",
+                    help="handle only this bundle key")
+    args = ap.parse_args(argv)
+
+    mhtml_dir = os.path.dirname(os.path.abspath(__file__))
+    bundles = load_manifest(mhtml_dir)
+    if args.bundle:
+        bundles = [b for b in bundles if b.key == args.bundle]
+        if not bundles:
+            print(f"error: bundle key '{args.bundle}' is not in the saved pages")
+            return 2
+
+    formats = [f.strip() for f in args.formats.split(",") if f.strip()]
+    if not formats:
+        ap.error("--formats must name at least one format")
+
+    cookie = get_cookie(args.cookie, args.cookie_file, os.environ)
+    ensure_humble_cli()
+
+    if args.dry_run:
+        print(f"dry run: {len(bundles)} bundles -> {args.out}, "
+              f"formats={formats}")
+        for b in bundles:
+            print(f"  {b.name}  key={b.key}  {expected_counts(b)}")
+        return 0
+
+    out = os.path.expanduser(args.out)
+    try:
+        subprocess.run([HUMBLE_CLI, "auth", cookie], check=True)
+    except subprocess.CalledProcessError:
+        # Never print the exception: its message echoes argv, which carries
+        # the live cookie.
+        print("error: humble-cli auth failed. Check that $HOME is writable "
+              "(the tool stores ~/.humble-cli-key).")
+        return 2
+
+    requested = {f.lower() for f in formats}
+    all_ok = True
+    for b in bundles:
+        bundle_out = os.path.join(out, b.name)
+        os.makedirs(bundle_out, exist_ok=True)
+        # Verify only the formats the user asked for: a deliberate partial
+        # download (--formats pdf) must not report MISSING for the rest.
+        view = replace(b, files=[e for e in b.files if e.fmt.lower() in requested])
+        failed = None
+        try:
+            run_download(b, bundle_out, formats)
+        except subprocess.CalledProcessError as exc:
+            failed = exc.returncode
+            all_ok = False
+        found, expected = verify_bundle(view, bundle_out)
+        prefix = f"FAILED (humble-cli exit {failed}) " if failed is not None else ""
+        if found >= expected:
+            print(f"{b.name}: {prefix}OK ({found}/{expected})")
+        else:
+            print(f"{b.name}: {prefix}MISSING {expected - found} "
+                  f"({found}/{expected})")
+            all_ok = False
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,198 @@
+From b7c3d64b09a030b318b30783d979bf37f1fe99ff Mon Sep 17 00:00:00 2001
+From: James Jones <james@jones77.com>
+Date: Sat, 19 Dec 2026 11:07:32 -0500
+Subject: [PATCH] fix(api): resolve partial signedUrls maps via per-product
+ fallback; skip unsigned files instead of aborting the bundle
+
+---
+ internal/api/humble.go        | 37 ++++++++++++++
+ internal/api/humble_test.go   | 93 +++++++++++++++++++++++++++++++++++
+ internal/commands/commands.go |  9 ++++
+ 3 files changed, 139 insertions(+)
+
+diff --git a/internal/api/humble.go b/internal/api/humble.go
+index 30b128c..c5c2c3e 100644
+--- a/internal/api/humble.go
++++ b/internal/api/humble.go
+@@ -234,6 +234,10 @@ func bundleFromItem(productKey string, item map[string]any, signedURLs func(bund
+ 			// product page always does.
+ 			signedByKey = signedURLs(productKey, productID)
+ 		}
++		// Track whether the fallback was already consulted. Page maps can be
++		// PARTIAL (some files of a product have no entry); those are resolved
++		// lazily below, at most once per product.
++		fallbackUsed := len(signedByKey) == 0
+ 
+ 		productDownload := models.ProductDownload{}
+ 		for _, rawDownload := range asSlice(download["downloads"]) {
+@@ -263,6 +267,16 @@ func bundleFromItem(productKey string, item map[string]any, signedURLs func(bund
+ 							info.URL.Web = signed
+ 						}
+ 					}
++					if info.URL.Web == relative && signedURLs != nil && !fallbackUsed {
++						// Partial page map: consult the per-product fallback
++						// once and re-resolve this file.
++						fallbackUsed = true
++						signedByKey = mergeSignedURLs(signedByKey, signedURLs(productKey, productID))
++						signedByURL, _ = signedByKey[downloadKey].(map[string]any)
++						if signed, ok := signedByURL[relative].(string); ok && signed != "" {
++							info.URL.Web = signed
++						}
++					}
+ 					if torrent, ok := urlMap["bittorrent"].(string); ok && torrent != "" {
+ 						// bittorrent holds the file name (e.g. foo.pdf.torrent),
+ 						// which is also the key of its signed URL; the unsigned
+@@ -554,6 +568,29 @@ func signedURLsFrom(value any) map[string]any {
+ 	return entry
+ }
+ 
++// mergeSignedURLs folds extra (fallback) entries into base, never
++// overwriting entries base already has. Both maps are
++// downloadKey -> relativeURL -> URL.
++func mergeSignedURLs(base, extra map[string]any) map[string]any {
++	if base == nil {
++		return extra
++	}
++	for key, rawExtra := range extra {
++		extraMap, _ := rawExtra.(map[string]any)
++		baseMap, _ := base[key].(map[string]any)
++		if baseMap == nil {
++			base[key] = extraMap
++			continue
++		}
++		for relative, url := range extraMap {
++			if _, ok := baseMap[relative]; !ok {
++				baseMap[relative] = url
++			}
++		}
++	}
++	return base
++}
++
+ // productSignedURLs resolves signed download URLs for one product.
+ //
+ // Bundle pages carry them inline for some bundles only. Otherwise the page's
+diff --git a/internal/api/humble_test.go b/internal/api/humble_test.go
+index 18a46c4..9b42d36 100644
+--- a/internal/api/humble_test.go
++++ b/internal/api/humble_test.go
+@@ -245,3 +245,96 @@ func TestSummaryFromItemSkipsEmptyDownloadsAndAddsKeyTitles(t *testing.T) {
+ 		t.Errorf("size = %d, want 100", size)
+ 	}
+ }
++
++func TestBundleFromItemResolvesPartialPageMapViaFallback(t *testing.T) {
++	// The page carries a signed URL for the PDF only. The missing EPUB entry
++	// must be resolved through the per-product fallback, not left relative
++	// (a relative URL makes `download` abort the whole bundle).
++	fallbackCalls := 0
++	item := map[string]any{
++		"entitlements": map[string]any{
++			"downloads": []any{
++				map[string]any{
++					"type":  "download_drm_free",
++					"id":    "devops",
++					"title": "Go in Action",
++					"signedUrls": map[string]any{
++						"subproductMachineName": "devops",
++						"signedUrls": map[string]any{
++							"devops": map[string]any{
++								"ebook": map[string]any{
++									"goinaction.pdf": "https://cdn.example/goinaction.pdf?sig=1",
++								},
++							},
++						},
++					},
++					"downloads": []any{
++						map[string]any{
++							"key": "ebook",
++							"downloadStruct": []any{
++								map[string]any{"name": "PDF", "url": map[string]any{"web": "goinaction.pdf"}},
++								map[string]any{"name": "EPUB", "url": map[string]any{"web": "goinaction.epub"}},
++							},
++						},
++					},
++				},
++			},
++		},
++	}
++	signed := func(bundleID, productID string) map[string]any {
++		fallbackCalls++
++		return map[string]any{
++			"ebook": map[string]any{
++				"goinaction.epub": "https://cdn.example/goinaction.epub?sig=2",
++			},
++		}
++	}
++
++	bundle := bundleFromItem("devops-bundle", item, signed)
++	items := bundle.Products[0].Downloads[0].Items
++	if got := items[0].URL.Web; got != "https://cdn.example/goinaction.pdf?sig=1" {
++		t.Errorf("pdf url = %q", got)
++	}
++	if got := items[1].URL.Web; got != "https://cdn.example/goinaction.epub?sig=2" {
++		t.Errorf("epub url = %q, want the fallback-signed URL", got)
++	}
++	if fallbackCalls != 1 {
++		t.Errorf("fallback called %d times, want exactly 1", fallbackCalls)
++	}
++}
++
++func TestBundleFromItemLeavesRelativeWhenFallbackEmpty(t *testing.T) {
++	// With no fallback data either, the relative name stays: the download
++	// loop must then SKIP the file instead of aborting the bundle.
++	item := map[string]any{
++		"entitlements": map[string]any{
++			"downloads": []any{
++				map[string]any{
++					"type": "download_drm_free",
++					"id":   "devops",
++					"downloads": []any{
++						map[string]any{
++							"key": "ebook",
++							"downloadStruct": []any{
++								map[string]any{"name": "EPUB", "url": map[string]any{"web": "goinaction.epub"}},
++							},
++						},
++					},
++				},
++			},
++		},
++	}
++	calls := 0
++	signed := func(bundleID, productID string) map[string]any {
++		calls++
++		return nil
++	}
++
++	bundle := bundleFromItem("devops-bundle", item, signed)
++	if got := bundle.Products[0].Downloads[0].Items[0].URL.Web; got != "goinaction.epub" {
++		t.Errorf("web url = %q, want the relative name kept", got)
++	}
++	if calls != 1 {
++		t.Errorf("fallback called %d times, want 1", calls)
++	}
++}
+diff --git a/internal/commands/commands.go b/internal/commands/commands.go
+index acbeafd..ea8d14b 100644
+--- a/internal/commands/commands.go
++++ b/internal/commands/commands.go
+@@ -490,6 +490,15 @@ func DownloadBundle(bundleKey string, formats []string, maxSize uint64, itemNumb
+ 					return fmt.Errorf("cannot get file name from URL '%s'", downloadURL)
+ 				}
+ 
++				// A relative URL means Humble offered no signed URL for this
++				// file. Fetching it would fail and abort the whole bundle;
++				// skip the file so the rest still downloads. Re-running picks
++				// it up if a later page render carries its signature.
++				if !strings.HasPrefix(downloadURL, "http") {
++					fmt.Printf("Skipping '%s' (%s): no signed URL offered\n", product.HumanName, filename)
++					continue
++				}
++
+ 				downloadPath := filepath.Join(productDir, filename)
+ 
+ 				// Download file
+-- 
+2.53.0.697.g625c4fb2daa
+
