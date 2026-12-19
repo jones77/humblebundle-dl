@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hb_download import parse_mhtml, load_manifest, expected_counts
 from hb_download import counts_from_html
+from hb_download import _http_get, fetch_library, fill_counts
 from hb_download import get_cookie, ensure_humble_cli
 from hb_download import Bundle, FileEntry, verify_bundle
 from hb_download import run_download, main
@@ -104,6 +105,67 @@ class TestCountsFromHtml(unittest.TestCase):
 
     def test_empty_when_no_tokens(self):
         self.assertEqual(counts_from_html("<html>nothing</html>"), [])
+
+
+class TestFetchLayer(unittest.TestCase):
+    def test_http_get_sends_cookie_header(self):
+        with mock.patch("hb_download.urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = \
+                b"<html>ok</html>"
+            out = _http_get("https://example.com/x", "ory_session_a=VAL")
+        self.assertEqual(out, "<html>ok</html>")
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.headers["Cookie"], "ory_session_a=VAL")
+        # urllib.request.Request stores capitalized header keys, so the
+        # User-Agent header lands in req.headers as "User-agent" (verified
+        # on Python 3.14.8).
+        self.assertIn("Mozilla", req.headers["User-agent"])
+
+    def test_fetch_library_parses_items_and_unescapes_amp(self):
+        body = (r'self.__next_f.push([1,"x\":\"bundleItems\":[{\"id\":\"'
+                r'11111111-2222-3333-4444-555555555555\",\"title\":'
+                r'\"Fighters \u0026 Arcade\",\"subTitle\":\"$undefined\"}]"])')
+        with mock.patch("hb_download._http_get", return_value=body):
+            bundles = fetch_library("ory_session_a=VAL")
+        self.assertEqual(len(bundles), 1)
+        self.assertEqual(bundles[0].key, "11111111-2222-3333-4444-555555555555")
+        self.assertEqual(bundles[0].name, "Fighters & Arcade")
+
+    def test_fetch_library_empty_on_login_wall(self):
+        with mock.patch("hb_download._http_get", return_value="<html>Sign in</html>"):
+            self.assertEqual(fetch_library("ory_session_a=VAL"), [])
+
+    def test_fill_counts_sets_files(self):
+        with mock.patch("hb_download._http_get",
+                        return_value="<span>PDF</span><span>(3 MB)</span>"):
+            b = fill_counts("c", Bundle("n", "k", []))
+        self.assertEqual(expected_counts(b), {"PDF": 1})
+
+    def test_fetch_library_skips_non_bundle_id_title_objects(self):
+        # Live evidence 2026-12-19: the index page contains other id+title
+        # objects (no adjacent subTitle) before bundleItems; a plain (.*?)
+        # title capture bridges ~93 KB across flight-data rows and crashes
+        # json.loads. The capture must not cross the `\",\"` field boundary.
+        body = (r'self.__next_f.push([1,"x\":\"something\":[{\"id\":'
+                r'\"99999999-9999-4999-8999-999999999999\",\"title\":'
+                r'\"Not A Bundle\",\"somethingElse\":\"$undefined\"}]"]) '
+                r'self.__next_f.push([1,"x\":\"bundleItems\":[{\"id\":\"'
+                r'11111111-2222-3333-4444-555555555555\",\"title\":'
+                r'\"Fighters \u0026 Arcade\",\"subTitle\":\"$undefined\"}]"])')
+        with mock.patch("hb_download._http_get", return_value=body):
+            bundles = fetch_library("ory_session_a=VAL")
+        self.assertEqual([b.name for b in bundles], ["Fighters & Arcade"])
+
+    def test_fetch_library_sanitizes_colon_for_folder_continuity(self):
+        # Review Focus 5 / live evidence 2026-12-19: old snapshot stems (and
+        # thus existing download folders) replace ":" with "_" (Chrome's
+        # Save-As substitution). Bundle.name must keep matching them.
+        body = (r'self.__next_f.push([1,"x\":\"bundleItems\":[{\"id\":\"'
+                r'11111111-2222-3333-4444-555555555555\",\"title\":'
+                r'\"Capcom Cup: Fighters\",\"subTitle\":\"$undefined\"}]"])')
+        with mock.patch("hb_download._http_get", return_value=body):
+            bundles = fetch_library("ory_session_a=VAL")
+        self.assertEqual(bundles[0].name, "Capcom Cup_ Fighters")
 
 
 class TestManifestSynthetic(unittest.TestCase):

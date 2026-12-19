@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
 import os
 import quopri
 import re
 import subprocess
 import sys
+import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
@@ -61,6 +63,71 @@ def counts_from_html(html: str) -> list[FileEntry]:
         mb = float(size) * (1024.0 if unit == "GB" else 1.0)
         files.append(FileEntry(fmt=fmt, size_mb=mb))
     return files
+
+
+# Fetch layer (Task 2, live evidence 2026-12-19). The library index is a
+# Next.js RSC page. Its bundle rows ride in self.__next_f.push(...) script
+# rows as escaped JSON. Other id+title objects (flight data) sit before
+# bundleItems and carry no adjacent "subTitle" field. The title capture
+# therefore cannot cross the `\",\"` field boundary. A plain (.*?)
+# capture bridges ~93 KB of flight rows and crashes json.loads.
+_LIBRARY_URL = "https://www.humblebundle.com/home/library"
+_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+_UUID_RE = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_ITEM_RE = re.compile(
+    r'\\"id\\":\\"(' + _UUID_RE +
+    r')\\",\\"title\\":\\"((?:[^\\]|\\(?!"))*?)\\",\\"subTitle')
+
+
+def _http_get(url: str, cookie: str) -> str:
+    """GET url with browser headers and the session cookie; return text.
+
+    The cookie is the full "ory_session_<suffix>=<value>" pair. Humble's
+    Nov 2026 rebuild removed the JSON API, so this session cookie is the
+    only working auth. Decode with errors="replace": the RSC pages carry
+    a few stray bytes around their script rows.
+    """
+    req = urllib.request.Request(url, headers={
+        "User-Agent": _UA,
+        "Accept": ("text/html,application/xhtml+xml,"
+                   "application/xml;q=0.9,*/*;q=0.8"),
+        "Accept-Language": "en-US,en;q=0.9",
+        "Cookie": cookie,
+    })
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def fetch_library(cookie: str) -> list[Bundle]:
+    """GET the library index; return one empty Bundle per bundleItems row.
+
+    Live evidence 2026-12-19: bundle rows ride in self.__next_f.push(...)
+    script rows as escaped JSON. json.loads decodes the quote and \\uXXXX
+    escapes the flight data uses in titles. A login wall carries no
+    bundleItems row, so [] means "check the cookie", not "empty library".
+    """
+    # Folder continuity (Review Focus 5, live evidence 2026-12-19):
+    # Chrome's Save-As wrote the old snapshot stems with ":" replaced by
+    # "_" (9/9 existing download folders match a decoded title only after
+    # that substitution). Bundle.name keeps that form so runs detect
+    # already-downloaded files instead of re-downloading them.
+    return [
+        Bundle(name=json.loads('"' + t + '"').replace(":", "_"), key=k, files=[])
+        for k, t in _ITEM_RE.findall(_http_get(_LIBRARY_URL, cookie))
+    ]
+
+
+def fill_counts(cookie: str, bundle: Bundle) -> Bundle:
+    """GET the bundle's detail page and attach its per-format file counts.
+
+    The detail page carries the "FMT (N MB|GB)" tokens that
+    counts_from_html parses. The pages contain no download URLs (Task 1
+    spike); humble-cli signs and fetches those itself.
+    """
+    return replace(bundle,
+                   files=counts_from_html(
+                       _http_get(_LIBRARY_URL + "/" + bundle.key, cookie)))
 
 
 def _split_mhtml(raw: bytes) -> list[bytes]:
