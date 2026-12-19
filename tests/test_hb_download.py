@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hb_download import parse_mhtml, load_manifest, expected_counts
+from hb_download import counts_from_html
 from hb_download import get_cookie, ensure_humble_cli
 from hb_download import Bundle, FileEntry, verify_bundle
 from hb_download import run_download, main
@@ -84,6 +85,25 @@ class TestParseMhtmlEdgeCases(unittest.TestCase):
             self.assertEqual(len(b.files), 1)
             self.assertEqual(b.files[0].fmt, "PDF")
             self.assertAlmostEqual(b.files[0].size_mb, 1.2 * 1024)
+
+
+class TestCountsFromHtml(unittest.TestCase):
+    def test_extracts_rendered_tokens(self):
+        html = ('<span class="truncate">PDF</span><span>(11.8 MB)</span> '
+                '<span>EPUB</span><span>(2 GB)</span>')
+        files = counts_from_html(html)
+        self.assertEqual(expected_counts(
+            Bundle("x", "k", files)), {"PDF": 1, "EPUB": 1})
+        self.assertAlmostEqual(files[0].size_mb, 11.8)
+        self.assertAlmostEqual(files[1].size_mb, 2 * 1024)
+
+    def test_ignores_format_without_size(self):
+        html = 'Select download type EPUB <span>PDF</span><span>(5 MB)</span>'
+        self.assertEqual(expected_counts(
+            Bundle("x", "k", counts_from_html(html))), {"PDF": 1})
+
+    def test_empty_when_no_tokens(self):
+        self.assertEqual(counts_from_html("<html>nothing</html>"), [])
 
 
 class TestManifestSynthetic(unittest.TestCase):

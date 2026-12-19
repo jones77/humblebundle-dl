@@ -47,6 +47,22 @@ _SIZE_RE = re.compile(
 )
 
 
+def counts_from_html(html: str) -> list[FileEntry]:
+    """Extract one FileEntry per "FMT (N MB|GB)" token in raw page HTML.
+
+    Strips tags, collapses whitespace, and runs the same _SIZE_RE loop as
+    parse_mhtml (GB sizes convert to MB x1024). The fetch layer will feed
+    the live library page here; parse_mhtml keeps its own copy for now.
+    """
+    text = re.sub(r"<[^>]*>", " ", html)
+    text = re.sub(r"\s+", " ", text)
+    files: list[FileEntry] = []
+    for fmt, size, unit in _SIZE_RE.findall(text):
+        mb = float(size) * (1024.0 if unit == "GB" else 1.0)
+        files.append(FileEntry(fmt=fmt, size_mb=mb))
+    return files
+
+
 def _split_mhtml(raw: bytes) -> list[bytes]:
     """Split an MHTML snapshot on its declared MIME boundary."""
     m = re.search(rb'boundary="([^"]+)"', raw)
