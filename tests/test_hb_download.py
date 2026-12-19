@@ -160,7 +160,8 @@ class TestVerify(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.mkdir(os.path.join(d, "sub"))
             for name in ["a.pdf", "b.pdf", "c.epub"]:
-                open(os.path.join(d, "sub", name), "w").close()
+                with open(os.path.join(d, "sub", name), "w") as f:
+                    f.write("x")   # non-empty: a real download has bytes
             found, expected = verify_bundle(self.bundle, d)
             self.assertEqual((found, expected), (3, 3))
 
@@ -168,7 +169,8 @@ class TestVerify(unittest.TestCase):
         # .txt is outside the bundle's formats: not counted.
         with tempfile.TemporaryDirectory() as d:
             for name in ["a.pdf", "notes.txt", "b.pdf", "junk.epub"]:
-                open(os.path.join(d, name), "w").close()
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("x")
             found, expected = verify_bundle(self.bundle, d)
             self.assertEqual((found, expected), (3, 3))
 
@@ -180,7 +182,8 @@ class TestVerify(unittest.TestCase):
         # Review fix: extra PDFs must not cancel a missing EPUB.
         with tempfile.TemporaryDirectory() as d:
             for name in ["a.pdf", "b.pdf", "extra1.pdf", "extra2.pdf"]:
-                open(os.path.join(d, name), "w").close()
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("x")
             found, expected = verify_bundle(self.bundle, d)
             self.assertEqual((found, expected), (2, 3))
 
@@ -270,7 +273,8 @@ class TestMain(unittest.TestCase):
         def fake_run(cmd, **kw):
             if "download" in cmd:
                 for i in range(19):  # the bundle's 19 PDFs
-                    open(os.path.join(kw["cwd"], f"book{i}.pdf"), "w").close()
+                    with open(os.path.join(kw["cwd"], f"book{i}.pdf"), "w") as f:
+                        f.write("x")
             return mock.Mock(returncode=0)
         with tempfile.TemporaryDirectory() as d:
             with mock.patch("hb_download.subprocess.run", side_effect=fake_run):
@@ -282,6 +286,21 @@ class TestMain(unittest.TestCase):
         out = buf.getvalue()
         self.assertEqual(rc, 0)
         self.assertIn("OK (19/19)", out)
+
+
+
+
+class TestVerifyZeroByte(unittest.TestCase):
+    def test_empty_file_does_not_count_as_present(self):
+        # humble-cli creates the target before its first HEAD: a run killed
+        # at that moment leaves a 0-byte file. Counting it could report OK
+        # for a file that never arrives.
+        b = Bundle("x", "k", [FileEntry("PDF", 1.0), FileEntry("EPUB", 2.0)])
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "real.pdf"), "w").write("x")
+            open(os.path.join(d, "stub.epub"), "w").close()
+            found, expected = verify_bundle(b, d)
+            self.assertEqual((found, expected), (1, 2))
 
 
 if __name__ == "__main__":

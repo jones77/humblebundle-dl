@@ -158,8 +158,14 @@ def verify_bundle(bundle: Bundle, outdir: str) -> tuple[int, int]:
     for root, _dirs, files in os.walk(outdir):
         for fn in files:
             ext = os.path.splitext(fn)[1].lstrip(".").upper()
-            if ext in expected:
-                found[ext] += 1
+            if ext not in expected:
+                continue
+            try:
+                if os.path.getsize(os.path.join(root, fn)) == 0:
+                    continue  # created-but-never-filled stub from a killed run
+            except OSError:
+                continue
+            found[ext] += 1
     # Cap each format at its expected count: over-downloaded files (stray or
     # renamed products) must not mask missing files in another format.
     return (sum(min(found[fmt], expected[fmt]) for fmt in expected),
