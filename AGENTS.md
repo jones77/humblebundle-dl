@@ -125,7 +125,7 @@ It deliberately does not reimplement Humble auth or URL signing.
 4. Humble's ToS forbid faster-than-human automation. Keep humble-cli serial
    defaults; no parallel bundle or file downloads.
 5. Exit codes: 0 fully verified, 1 anything missing/failed, 2 setup errors
-   (cookie, tool, bad `--bundle`/`--formats`, missing manifest — hint: run
+   (cookie, tool, bad `--formats`, missing manifest — hint: run
    `--refresh` — empty library fetch from an expired cookie, unknown or
    ambiguous `--bundle`). `--dry-run` returns 0 without auth, cookie, tool
    check, or network (it reads the cache only).
@@ -180,3 +180,8 @@ each test fail before implementing.
   "PDF (12 MB)" string in JS would inflate counts. Dropping
   `<script>`/`<style>` text before regexing is the fix if this ever bites.
 - Per-file size verification was cut from v1; counts are per format only.
+- The index title capture refuses any escaped quote, so a live bundle
+  title containing a page-level `\"` would silently drop that bundle from
+  the index parse (the capture cannot bridge the `\",\"` field boundary).
+  A naive loosening would reintroduce the ~93 KB flight-data bridging
+  bug. Accepted boundary; leave it unless a real title ever hits it.

@@ -53,6 +53,8 @@ class TestFetchLayer(unittest.TestCase):
             out = _http_get("https://example.com/x", "ory_session_a=VAL")
         self.assertEqual(out, "<html>ok</html>")
         req = urlopen.call_args.args[0]
+        self.assertEqual(req.full_url, "https://example.com/x")
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 30)
         self.assertEqual(req.headers["Cookie"], "ory_session_a=VAL")
         # urllib.request.Request stores capitalized header keys, so the
         # User-Agent header lands in req.headers as "User-agent" (verified
@@ -122,7 +124,8 @@ class TestManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "manifest.json")
             save_manifest(p, [Bundle("n", "k", [])])
-            self.assertNotIn("ory_session_", open(p).read())
+            with open(p) as fh:
+                self.assertNotIn("ory_session_", fh.read())
 
     def test_manifest_file_mode_600(self):
         # Design decision: the manifest cache holds purchase uuids; keep it
@@ -245,7 +248,9 @@ class TestMain(unittest.TestCase):
                         return_value=Bundle("Math", KEY, [FileEntry("PDF", 1.0)])) as fc:
             with tempfile.TemporaryDirectory() as d:
                 p = os.path.join(d, "manifest.json")
-                rc = main(["--refresh", "--cookie", "ory_session_a=B", "--manifest", p])
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = main(["--refresh", "--cookie", "ory_session_a=B", "--manifest", p])
                 # Read the cache back inside the with: TemporaryDirectory
                 # deletes the manifest at with-exit, so asserting after the
                 # block (as the task brief's draft did) can never pass.
@@ -288,13 +293,18 @@ class TestMain(unittest.TestCase):
     def test_bundle_unknown_exits_2(self):
         with tempfile.TemporaryDirectory() as d:
             p = self._manifest(d, [Bundle("Math", KEY, [])])
-            rc = main(["--bundle", "zzz", "--dry-run", "--manifest", p])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["--bundle", "zzz", "--dry-run", "--manifest", p])
         self.assertEqual(rc, 2)
 
     def test_refresh_empty_library_exits_2(self):
         with mock.patch("hb_download.fetch_library", return_value=[]):
-            rc = main(["--refresh", "--cookie", "ory_session_a=B",
-                       "--manifest", "/tmp/m.json"])
+            with tempfile.TemporaryDirectory() as d:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = main(["--refresh", "--cookie", "ory_session_a=B",
+                               "--manifest", os.path.join(d, "m.json")])
         self.assertEqual(rc, 2)
 
     def test_normal_run_does_not_fetch_network(self):
@@ -306,7 +316,9 @@ class TestMain(unittest.TestCase):
              mock.patch("hb_download.fetch_library") as fl:
             with tempfile.TemporaryDirectory() as d:
                 p = self._manifest(d, [Bundle("Math", KEY, [])])  # keys-only: skipped
-                rc = main(["--manifest", p])
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = main(["--manifest", p, "--out", d])
         fl.assert_not_called()
         self.assertEqual(rc, 0)
 
@@ -320,7 +332,7 @@ class TestMain(unittest.TestCase):
                 p = self._manifest(d, [Bundle("Games", KEY, [])])
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
-                    rc = main(["--manifest", p])
+                    rc = main(["--manifest", p, "--out", d])
         self.assertEqual(rc, 0)
         self.assertIn("no downloadable files", buf.getvalue())
         self.assertFalse(any("download" in c.args[0] for c in run.call_args_list))
@@ -403,8 +415,10 @@ class TestVerifyZeroByte(unittest.TestCase):
         # for a file that never arrives.
         b = Bundle("x", "k", [FileEntry("PDF", 1.0), FileEntry("EPUB", 2.0)])
         with tempfile.TemporaryDirectory() as d:
-            open(os.path.join(d, "real.pdf"), "w").write("x")
-            open(os.path.join(d, "stub.epub"), "w").close()
+            with open(os.path.join(d, "real.pdf"), "w") as fh:
+                fh.write("x")
+            with open(os.path.join(d, "stub.epub"), "w"):
+                pass   # created-but-never-filled stub from a killed run
             found, expected = verify_bundle(b, d)
             self.assertEqual((found, expected), (1, 2))
 

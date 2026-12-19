@@ -19,6 +19,20 @@ stopped". Delete or replace the sections that go stale.
   x3, Descender Vol. 3: Singularities x2) sit under a site-side signing
   hold — Humble returns empty `signedUrls` maps for those products. See the
   AGENTS.md bullet on holds.
+- Download pass run 2026-12-19 (after the docs task), exit code 1:
+  - 8/9 existing bundles `OK (n/n)`, all re-detected in their old folders,
+    zero files re-downloaded: Jinxworld 27/27, RPG Game Master 11/11,
+    Math for Programmers 37/37, Image Comics Showcase 114/114, Judge
+    Dredd 155/155, Love and Rockets 72/72, Front End Web Dev 51/51, Boys
+    Versus The Girls 465/465.
+  - "Image Comics in the '10s" still `488/493` — the known 5-file
+    site-side signing hold.
+  - NEW "European Comics Showcase by Ablaze and NBM": `0/39` — every
+    product returned "no signed URL offered", a FULL site-side signing
+    hold (same class as the '10s holds; re-run to catch the lift).
+  - The four keys-only bundles (both Godot courses, Earthsea, Capcom Cup)
+    printed "no downloadable files; skipped".
+  - Exit 1 correctly reported the 44 missing held files (39 + 5).
 - Tooling: humble-cli in `~/go/bin` is built from upstream `8980443` +
   `patches/0001-*.patch`. Rebuild recipe: patches/README.md.
 - Cookie: `~/.config/humblebundle/cookie` (currently mode 664 — tighten to
@@ -54,7 +68,10 @@ Live results from the 2026-12-19 refresh (confirmed):
 - Folder-name continuity: all 9 existing download folders match the
   fetched titles exactly after the tool's `:` -> `_` sanitization
   (Chrome's Save-As had made the same substitution in the old snapshot
-  filenames). No re-download of existing bundles happens.
+  filenames). Confirmed by the 2026-12-19 download pass: it re-verified
+  all 9 existing bundles inside their old folders, humble-cli skipping
+  every file with "Nothing to do. File already exists." — zero files
+  re-downloaded.
 - Math for Programmers counts read PDF 19 / EPUB 18 from the live detail
   page.
 
