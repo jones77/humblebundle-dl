@@ -69,6 +69,12 @@ reimplement Humble auth or URL signing.
   patch, still-unsigned files are skipped with a `Skipping ...` line and the
   bundle continues. Either way: re-running converges because the missing
   entries vary per page render.
+- A product page can return an empty signed map (`"signedUrls":{"<name>":{}}`)
+  with a future `expiresAt`: the site itself refuses to sign those files, so
+  no client can fetch them. Verified 2026-12-19 on two Image '10s products
+  (holds can lift within a day or two — re-run to catch the lift; otherwise
+  use Humble's "Email links" option or support).
+
 - `--version` prints `dev` when installed from source via `go install
   ./cmd/humble-cli`; the release tag injection only runs in the tagged
   build path. Not a problem; do not "fix" version detection on it.
