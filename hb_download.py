@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Re-runnable Humble Bundle downloader (wrapper around humble-cli).
 
-See docs/superpowers/plans/2026-12-18-humble-bundle-script.md for the design
-and the Task 1 spike findings on humble-cli behavior.
+Design and live-site evidence:
+docs/superpowers/specs/2026-12-19-cookie-driven-library-fetch-design.md
+
+The Humble session cookie ("ory_session_<suffix>=<value>") is the input.
+--refresh fetches the library index and every bundle's detail page with
+that cookie, then writes the manifest cache (default
+~/.config/humblebundle/manifest.json). Normal runs and --dry-run read
+that cache. --dry-run is offline: no cookie, no tool check, no network.
 
 Note (Task 1 evidence): humble-cli aborts the CURRENT bundle at the first
 file that still fails after its retries; later items in that bundle wait for
@@ -14,10 +20,8 @@ landed before the abort.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
-import quopri
 import re
 import subprocess
 import sys
@@ -38,8 +42,8 @@ class FileEntry:
 
 @dataclass
 class Bundle:
-    name: str         # mhtml filename without ".mhtml"
-    key: str          # library uuid from Snapshot-Content-Location
+    name: str         # bundle title; ":" -> "_" (Chrome Save-As form, folder continuity)
+    key: str          # library uuid from the index's bundleItems flight data
     files: list[FileEntry] = field(default_factory=list)
 
 
@@ -53,9 +57,9 @@ _SIZE_RE = re.compile(
 def counts_from_html(html: str) -> list[FileEntry]:
     """Extract one FileEntry per "FMT (N MB|GB)" token in raw page HTML.
 
-    Strips tags, collapses whitespace, and runs the same _SIZE_RE loop as
-    parse_mhtml (GB sizes convert to MB x1024). The fetch layer will feed
-    the live library page here; parse_mhtml keeps its own copy for now.
+    Strips tags, collapses whitespace, and runs the _SIZE_RE loop (GB
+    sizes convert to MB x1024). fill_counts feeds each bundle's live
+    detail page here.
     """
     text = re.sub(r"<[^>]*>", " ", html)
     text = re.sub(r"\s+", " ", text)
@@ -131,51 +135,6 @@ def fill_counts(cookie: str, bundle: Bundle) -> Bundle:
                        _http_get(_LIBRARY_URL + "/" + bundle.key, cookie)))
 
 
-def _split_mhtml(raw: bytes) -> list[bytes]:
-    """Split an MHTML snapshot on its declared MIME boundary."""
-    m = re.search(rb'boundary="([^"]+)"', raw)
-    if not m:
-        return [raw]
-    return raw.split(b"--" + m.group(1))
-
-
-def _html_part(parts: list[bytes]) -> bytes:
-    """Return the largest text/html part with quoted-printable encoding."""
-    best = b""
-    for part in parts:
-        head, sep, body = part.partition(b"\r\n\r\n")
-        if not sep:
-            head, sep, body = part.partition(b"\n\n")
-        head_l = head.lower()
-        if b"text/html" in head_l and b"quoted-printable" in head_l:
-            if len(body) > len(best):
-                best = body
-    return best
-
-
-def parse_mhtml(path: str) -> Bundle:
-    """Parse a saved library-page snapshot into a Bundle manifest entry."""
-    name = os.path.basename(path)
-    if name.endswith(".mhtml"):
-        name = name[: -len(".mhtml")]
-    with open(path, "rb") as fh:
-        raw = fh.read()
-
-    m = re.search(rb"Snapshot-Content-Location:\s*\S*/([0-9a-fA-F-]+)", raw)
-    key = m.group(1).decode() if m else ""
-
-    body = _html_part(_split_mhtml(raw))
-    html = quopri.decodestring(body).decode("utf-8", "replace")
-    text = re.sub(r"<[^>]*>", " ", html)
-    text = re.sub(r"\s+", " ", text)
-
-    files: list[FileEntry] = []
-    for fmt, size, unit in _SIZE_RE.findall(text):
-        mb = float(size) * (1024.0 if unit == "GB" else 1.0)
-        files.append(FileEntry(fmt=fmt, size_mb=mb))
-    return Bundle(name=name, key=key, files=files)
-
-
 def save_manifest(path: str, bundles: list[Bundle]) -> None:
     """Write the manifest cache: one {"name", "key", "files"} row per bundle.
 
@@ -199,10 +158,8 @@ def save_manifest(path: str, bundles: list[Bundle]) -> None:
 def load_manifest(path: str) -> list[Bundle]:
     """Read the JSON manifest cache written by save_manifest.
 
-    Rebuilds real Bundle/FileEntry objects. Replaces the old
-    glob-over-*.mhtml loader of the same name (Task 3 ruling: one
-    load_manifest, the JSON one). A corrupt cache tracebacks on purpose;
-    the user re-runs --refresh to rebuild it.
+    Rebuilds real Bundle/FileEntry objects. A corrupt cache tracebacks
+    on purpose; the user re-runs --refresh to rebuild it.
     """
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
