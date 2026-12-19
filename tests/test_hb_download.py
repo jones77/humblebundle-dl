@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hb_download import parse_mhtml, load_manifest, expected_counts
+from hb_download import load_manifest, expected_counts
 from hb_download import save_manifest, DEFAULT_MANIFEST_FILE
 from hb_download import counts_from_html
 from hb_download import _http_get, fetch_library, fill_counts
@@ -21,72 +21,9 @@ from hb_download import Bundle, FileEntry, verify_bundle
 from hb_download import run_download, main
 from unittest.mock import patch
 
-MHTML = Path(__file__).resolve().parent.parent / \
-    "Humble Tech Book Bundle_ Math for Programmers 2024 by Manning.mhtml"
-HAS_SNAPSHOTS = MHTML.exists()  # personal .mhtml snapshots are not committed
-
-# The real bundle key is derived from the snapshot, never hard-coded here,
-# so this test file stays safe to publish.
-_MATH = parse_mhtml(str(MHTML)) if HAS_SNAPSHOTS else None
-MATH_KEY = _MATH.key if _MATH else "no-snapshot-key"
-
-
-def synth_mhtml(key, html_body):
-    """Minimal Chrome-style MHTML: one quoted-printable text/html part."""
-    return (
-        "Subject: snap\r\n"
-        "MIME-Version: 1.0\r\n"
-        'Content-Type: multipart/related; type="text/html"; '
-        'boundary="----TestBoundary----"\r\n'
-        "Snapshot-Content-Location: https://www.humblebundle.com/home/library/"
-        + key + "\r\n"
-        "\r\n"
-        "------TestBoundary----\r\n"
-        "Content-Type: text/html; charset=UTF-8\r\n"
-        "Content-Transfer-Encoding: quoted-printable\r\n"
-        "\r\n"
-        + html_body + "\r\n"
-        "------TestBoundary------\r\n"
-    )
-
-
-@unittest.skipUnless(HAS_SNAPSHOTS, "personal .mhtml snapshots not present")
-class TestParseMhtml(unittest.TestCase):
-    def test_key(self):
-        b = parse_mhtml(str(MHTML))
-        self.assertRegex(b.key, r"^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}$")
-
-    def test_counts(self):
-        b = parse_mhtml(str(MHTML))
-        self.assertEqual(expected_counts(b), {"PDF": 19, "EPUB": 18})
-
-    def test_manifest_length(self):
-        bs = load_manifest(str(MHTML.parent))
-        self.assertEqual(len(bs), 9)   # 9 committed .mhtml files
-
-
-class TestParseMhtmlEdgeCases(unittest.TestCase):
-    def test_no_download_section_gives_empty_files(self):
-        # Review focus 1: a page without any FMT (SIZE) token must not crash.
-        with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "empty.mhtml")
-            with open(p, "w") as f:
-                f.write(synth_mhtml("deadbeef-0000", "<html><body>Nothing here</body></html>"))
-            b = parse_mhtml(p)
-            self.assertEqual(b.files, [])
-            self.assertEqual(expected_counts(b), {})
-
-    def test_gb_size_converts_to_mb(self):
-        # Review focus 2: 1.2 GB must convert (x1024), not drop the unit.
-        with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "gb.mhtml")
-            with open(p, "w") as f:
-                f.write(synth_mhtml("deadbeef-0001",
-                                    "<html><body>Book PDF (1.2 GB)</body></html>"))
-            b = parse_mhtml(p)
-            self.assertEqual(len(b.files), 1)
-            self.assertEqual(b.files[0].fmt, "PDF")
-            self.assertAlmostEqual(b.files[0].size_mb, 1.2 * 1024)
+# Synthetic bundle key: deliberately not a real purchase uuid, so the suite
+# hard-codes no personal data and runs without the .mhtml snapshots.
+KEY = "11111111-2222-3333-4444-555555555555"
 
 
 class TestCountsFromHtml(unittest.TestCase):
@@ -196,22 +133,6 @@ class TestManifest(unittest.TestCase):
             self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
 
 
-class TestManifestSynthetic(unittest.TestCase):
-    def test_load_manifest_sorts_and_parses(self):
-        # Runs anywhere: builds a two-bundle manifest from synthetic mhtml.
-        with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, "B Bundle.mhtml"), "w") as f:
-                f.write(synth_mhtml("bbbb1111", "<html>One PDF (1.5 MB)</html>"))
-            with open(os.path.join(d, "A Bundle.mhtml"), "w") as f:
-                f.write(synth_mhtml("aaaa2222",
-                                    "<html>Two EPUB (2 GB) EPUB (3 MB)</html>"))
-            bs = load_manifest(d)
-            self.assertEqual([b.name for b in bs], ["A Bundle", "B Bundle"])
-            self.assertEqual(bs[1].key, "bbbb1111")
-            self.assertEqual(expected_counts(bs[0]), {"EPUB": 2})
-            self.assertAlmostEqual(bs[0].files[0].size_mb, 2 * 1024)
-
-
 class TestCookie(unittest.TestCase):
     def test_precedence_arg_over_env(self):
         self.assertEqual(
@@ -301,101 +222,176 @@ class TestVerify(unittest.TestCase):
 class TestRunDownload(unittest.TestCase):
     @patch("hb_download.subprocess.run")
     def test_argv(self, run):
-        b = Bundle("Math", MATH_KEY,
+        b = Bundle("Math", KEY,
                    [FileEntry("EPUB", 1.0)])
         run_download(b, "/tmp/out", ["pdf", "epub"])
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[:2], ["humble-cli", "download"])
-        self.assertIn(MATH_KEY, cmd)
+        self.assertIn(KEY, cmd)
         self.assertEqual(cmd.count("-f"), 2)
         self.assertEqual(run.call_args.kwargs["cwd"], "/tmp/out")
 
 
-@unittest.skipUnless(HAS_SNAPSHOTS, "personal .mhtml snapshots not present")
 class TestMain(unittest.TestCase):
-    def test_dry_run_prints_plan_and_skips_network(self):
+    def _manifest(self, d, bundles):
+        p = os.path.join(d, "manifest.json")
+        save_manifest(p, bundles)
+        return p
+
+    def test_refresh_writes_manifest(self):
+        with mock.patch("hb_download.fetch_library",
+                        return_value=[Bundle("Math", KEY, [])]) as fl, \
+             mock.patch("hb_download.fill_counts",
+                        return_value=Bundle("Math", KEY, [FileEntry("PDF", 1.0)])) as fc:
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "manifest.json")
+                rc = main(["--refresh", "--cookie", "ory_session_a=B", "--manifest", p])
+                # Read the cache back inside the with: TemporaryDirectory
+                # deletes the manifest at with-exit, so asserting after the
+                # block (as the task brief's draft did) can never pass.
+                self.assertEqual(expected_counts(load_manifest(p)[0]), {"PDF": 1})
+        self.assertEqual(rc, 0)
+        fl.assert_called_once_with("ory_session_a=B")
+        fc.assert_called_once()
+
+    def test_dry_run_offline_without_cookie(self):
+        # The fix target: dry-run must not require a cookie or network.
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch("hb_download.DEFAULT_COOKIE_FILE", "/nonexistent/cookie"):
+                with tempfile.TemporaryDirectory() as d:
+                    p = self._manifest(d, [Bundle("Math", KEY, [FileEntry("PDF", 1.0)])])
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = main(["--dry-run", "--manifest", p])
+        self.assertEqual(rc, 0)
+        self.assertIn("Math", buf.getvalue())
+
+    def test_missing_manifest_exits_2(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(["--dry-run", "--manifest", "/nonexistent/manifest.json"])
+        self.assertEqual(rc, 2)
+        self.assertIn("--refresh", buf.getvalue())
+
+    def test_bundle_by_name_substring(self):
         with tempfile.TemporaryDirectory() as d:
-            with mock.patch("hb_download.subprocess.run") as run:
+            p = self._manifest(d, [
+                Bundle("Image Comics in the '10s", KEY, [FileEntry("PDF", 1.0)]),
+                Bundle("Other Bundle", "99999999-9999-4999-8999-999999999999", [])])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["--bundle", "10s", "--dry-run", "--manifest", p])
+        self.assertEqual(rc, 0)
+        self.assertIn("Image Comics in the '10s", buf.getvalue())
+        self.assertNotIn("Other Bundle", buf.getvalue())
+
+    def test_bundle_unknown_exits_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._manifest(d, [Bundle("Math", KEY, [])])
+            rc = main(["--bundle", "zzz", "--dry-run", "--manifest", p])
+        self.assertEqual(rc, 2)
+
+    def test_refresh_empty_library_exits_2(self):
+        with mock.patch("hb_download.fetch_library", return_value=[]):
+            rc = main(["--refresh", "--cookie", "ory_session_a=B",
+                       "--manifest", "/tmp/m.json"])
+        self.assertEqual(rc, 2)
+
+    def test_normal_run_does_not_fetch_network(self):
+        # R4: a normal run reads the cache, never the index/detail pages.
+        with mock.patch("hb_download.get_cookie", return_value="ory_session_a=B"), \
+             mock.patch("hb_download.ensure_humble_cli"), \
+             mock.patch("hb_download.subprocess.run",
+                        return_value=mock.Mock(returncode=0)), \
+             mock.patch("hb_download.fetch_library") as fl:
+            with tempfile.TemporaryDirectory() as d:
+                p = self._manifest(d, [Bundle("Math", KEY, [])])  # keys-only: skipped
+                rc = main(["--manifest", p])
+        fl.assert_not_called()
+        self.assertEqual(rc, 0)
+
+    def test_keys_only_bundle_skipped(self):
+        # Review Focus 1: a bundle with no files is skipped, not OK (0/0).
+        with mock.patch("hb_download.get_cookie", return_value="ory_session_a=B"), \
+             mock.patch("hb_download.ensure_humble_cli"), \
+             mock.patch("hb_download.subprocess.run",
+                        return_value=mock.Mock(returncode=0)) as run:
+            with tempfile.TemporaryDirectory() as d:
+                p = self._manifest(d, [Bundle("Games", KEY, [])])
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
-                    rc = main(["--dry-run", "--cookie", "ory_session_a=B",
-                               "--out", d])
-            self.assertEqual(rc, 0)
-            out = buf.getvalue()
-            self.assertIn("Math for Programmers", out)
-            self.assertIn(MATH_KEY, out)
-            # No auth and no download invocations (only the --version probe).
-            for call in run.call_args_list:
-                self.assertNotIn("auth", call.args[0])
-                self.assertNotIn("download", call.args[0])
+                    rc = main(["--manifest", p])
+        self.assertEqual(rc, 0)
+        self.assertIn("no downloadable files", buf.getvalue())
+        self.assertFalse(any("download" in c.args[0] for c in run.call_args_list))
 
-    def test_incomplete_bundle_exits_1(self):
+    def test_bundle_ambiguous_substring_exits_2(self):
+        # Review Focus 4: a substring matching two bundles must error.
         with tempfile.TemporaryDirectory() as d:
-            with mock.patch("hb_download.subprocess.run") as run:
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    rc = main(["--bundle", MATH_KEY,
-                               "--cookie", "ory_session_a=B", "--out", d])
-            self.assertEqual(rc, 1)
-            self.assertIn("MISSING", buf.getvalue())
-            # auth + download ran for exactly this bundle
-            cmds = [c.args[0] for c in run.call_args_list]
-            self.assertTrue(any("auth" in c for c in cmds))
-            self.assertEqual(sum(1 for c in cmds if "download" in c), 1)
-
+            p = self._manifest(d, [
+                Bundle("Humble Comics: A", KEY, []),
+                Bundle("Humble Comics: B", "99999999-9999-4999-8999-999999999999", [])])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["--bundle", "Comics", "--dry-run", "--manifest", p])
+        self.assertEqual(rc, 2)
+        self.assertIn("matches 2", buf.getvalue())
 
     def test_auth_failure_exits_2_without_leaking_cookie(self):
-        # Review fix: a failing auth must exit 2 with a message, not a
-        # traceback that echoes argv (argv contains the live cookie).
+        # R8: keep the existing cookie-leak invariant.
         def fake_run(cmd, **kw):
             if "auth" in cmd:
                 raise subprocess.CalledProcessError(1, cmd)
             return mock.Mock(returncode=0)
-        with tempfile.TemporaryDirectory() as d:
-            with mock.patch("hb_download.subprocess.run", side_effect=fake_run):
+        with mock.patch("hb_download.get_cookie",
+                        return_value="ory_session_a=SECRETCOOKIE"), \
+             mock.patch("hb_download.ensure_humble_cli"), \
+             mock.patch("hb_download.subprocess.run", side_effect=fake_run):
+            with tempfile.TemporaryDirectory() as d:
+                p = self._manifest(d, [Bundle("Math", KEY, [FileEntry("PDF", 1.0)])])
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
-                    rc = main(["--bundle", MATH_KEY,
-                               "--cookie", "ory_session_a=SECRETCOOKIE", "--out", d])
+                    rc = main(["--manifest", p])
         self.assertEqual(rc, 2)
         self.assertNotIn("SECRETCOOKIE", buf.getvalue())
 
     def test_failed_download_still_reports_counts(self):
-        # Review fix: a FAILED bundle must still show how many files landed.
         def fake_run(cmd, **kw):
             if "download" in cmd:
                 raise subprocess.CalledProcessError(1, cmd)
             return mock.Mock(returncode=0)
-        with tempfile.TemporaryDirectory() as d:
-            with mock.patch("hb_download.subprocess.run", side_effect=fake_run):
+        with mock.patch("hb_download.get_cookie", return_value="ory_session_a=B"), \
+             mock.patch("hb_download.ensure_humble_cli"), \
+             mock.patch("hb_download.subprocess.run", side_effect=fake_run):
+            with tempfile.TemporaryDirectory() as d:
+                p = self._manifest(d, [Bundle("Math", KEY,
+                                              [FileEntry("PDF", 1.0), FileEntry("PDF", 2.0)])])
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
-                    rc = main(["--bundle", MATH_KEY,
-                               "--cookie", "ory_session_a=B", "--out", d])
-        out = buf.getvalue()
+                    rc = main(["--manifest", p, "--out", d])
         self.assertEqual(rc, 1)
-        self.assertIn("FAILED", out)
-        self.assertIn("MISSING 37", out)
+        self.assertIn("FAILED", buf.getvalue())
+        self.assertIn("MISSING 2", buf.getvalue())
 
     def test_formats_flag_limits_expected_counts(self):
-        # Review fix: --formats pdf verifies against the PDF manifest only,
-        # so a deliberate partial download reports OK instead of MISSING.
         def fake_run(cmd, **kw):
             if "download" in cmd:
-                for i in range(19):  # the bundle's 19 PDFs
+                for i in range(2):
                     with open(os.path.join(kw["cwd"], f"book{i}.pdf"), "w") as f:
                         f.write("x")
             return mock.Mock(returncode=0)
-        with tempfile.TemporaryDirectory() as d:
-            with mock.patch("hb_download.subprocess.run", side_effect=fake_run):
+        with mock.patch("hb_download.get_cookie", return_value="ory_session_a=B"), \
+             mock.patch("hb_download.ensure_humble_cli"), \
+             mock.patch("hb_download.subprocess.run", side_effect=fake_run):
+            with tempfile.TemporaryDirectory() as d:
+                p = self._manifest(d, [Bundle("Math", KEY,
+                                              [FileEntry("PDF", 1.0), FileEntry("PDF", 2.0),
+                                               FileEntry("EPUB", 3.0)])])
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
-                    rc = main(["--bundle", MATH_KEY,
-                               "--cookie", "ory_session_a=B", "--formats", "pdf",
-                               "--out", d])
-        out = buf.getvalue()
+                    rc = main(["--formats", "pdf", "--manifest", p, "--out", d])
         self.assertEqual(rc, 0)
-        self.assertIn("OK (19/19)", out)
+        self.assertIn("OK (2/2)", buf.getvalue())
 
 
 

@@ -319,8 +319,8 @@ def run_download(bundle: Bundle, outdir: str, formats: list[str]) -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         description="Re-runnable Humble Bundle downloader (humble-cli wrapper). "
-                    "The .mhtml library snapshots next to this script are the "
-                    "manifest.")
+                    "The cached manifest (default ~/.config/humblebundle/"
+                    "manifest.json, built by --refresh) is the manifest.")
     ap.add_argument("--cookie", help="ory_session_<suffix>=<value>")
     ap.add_argument("--cookie-file", help="file containing the cookie")
     ap.add_argument("--out", default="~/humblebundle-downloads",
@@ -329,31 +329,65 @@ def main(argv: list[str]) -> int:
                     help="comma-separated formats (default %(default)s)")
     ap.add_argument("--dry-run", action="store_true",
                     help="print the plan; no auth, no network")
-    ap.add_argument("--bundle", metavar="KEY",
-                    help="handle only this bundle key")
+    ap.add_argument("--bundle",
+                    help="handle only this bundle (exact key, or a "
+                         "case-insensitive name substring)")
+    ap.add_argument("--manifest", default=DEFAULT_MANIFEST_FILE,
+                    help="manifest cache path (default %(default)s)")
+    ap.add_argument("--refresh", action="store_true",
+                    help="fetch the live library into the manifest cache, "
+                         "then exit")
     args = ap.parse_args(argv)
 
-    mhtml_dir = os.path.dirname(os.path.abspath(__file__))
-    bundles = load_manifest(mhtml_dir)
-    if args.bundle:
-        bundles = [b for b in bundles if b.key == args.bundle]
+    if args.refresh:
+        cookie = get_cookie(args.cookie, args.cookie_file, os.environ)
+        # An empty fetch is a login wall, not an empty library (Task 2
+        # evidence: a logged-out index page carries no bundleItems rows).
+        bundles = [fill_counts(cookie, b) for b in fetch_library(cookie)]
         if not bundles:
-            print(f"error: bundle key '{args.bundle}' is not in the saved pages")
+            print("error: library fetch returned no bundles (cookie expired?)")
             return 2
+        save_manifest(args.manifest, bundles)
+        print(f"refreshed {len(bundles)} bundles -> {args.manifest}")
+        return 0
+
+    if not os.path.exists(args.manifest):
+        print(f"error: no manifest at {args.manifest}. Run --refresh first.")
+        return 2
+    bundles = load_manifest(args.manifest)
+
+    if args.bundle:
+        # Exact key wins; otherwise a case-insensitive name substring. An
+        # ambiguous substring is a setup error (exit 2), not a guess.
+        matches = [b for b in bundles if b.key == args.bundle]
+        if not matches:
+            needle = args.bundle.lower()
+            matches = [b for b in bundles if needle in b.name.lower()]
+        if not matches:
+            print(f"error: bundle '{args.bundle}' not found")
+            return 2
+        if len(matches) > 1:
+            names = ", ".join(b.name for b in matches)
+            print(f"error: bundle '{args.bundle}' matches {len(matches)} "
+                  f"bundles: {names}")
+            return 2
+        bundles = matches
 
     formats = [f.strip() for f in args.formats.split(",") if f.strip()]
     if not formats:
         ap.error("--formats must name at least one format")
 
-    cookie = get_cookie(args.cookie, args.cookie_file, os.environ)
-    ensure_humble_cli()
-
     if args.dry_run:
+        # Offline by design: the plan comes from the cached manifest, so
+        # dry-run resolves no cookie, checks no tool, touches no network.
         print(f"dry run: {len(bundles)} bundles -> {args.out}, "
               f"formats={formats}")
         for b in bundles:
             print(f"  {b.name}  key={b.key}  {expected_counts(b)}")
         return 0
+
+    cookie = get_cookie(args.cookie, args.cookie_file, os.environ)
+    ensure_humble_cli()
 
     out = os.path.expanduser(args.out)
     try:
@@ -368,6 +402,12 @@ def main(argv: list[str]) -> int:
     requested = {f.lower() for f in formats}
     all_ok = True
     for b in bundles:
+        if not b.files:
+            # Keys-only purchase (its detail page has no "FMT (N MB)"
+            # tokens): humble-cli would have nothing to fetch, so no output
+            # folder either. Report and move on.
+            print(f"{b.name}: no downloadable files; skipped")
+            continue
         bundle_out = os.path.join(out, b.name)
         os.makedirs(bundle_out, exist_ok=True)
         # Verify only the formats the user asked for: a deliberate partial
