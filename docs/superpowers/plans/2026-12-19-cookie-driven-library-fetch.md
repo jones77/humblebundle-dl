@@ -1,6 +1,6 @@
 # Cookie-driven library fetch Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Replace the `.mhtml` snapshot input with a cookie-driven fetch of the Humble library, caching a small manifest, while keeping download + verification unchanged.
 
@@ -37,7 +37,7 @@
 **Interfaces:**
 - Produces: `counts_from_html(html: str) -> list[FileEntry]` — strips HTML tags, collapses whitespace, runs the existing `_SIZE_RE`, and returns `FileEntry(fmt, size_mb)` per token (GB converted x1024, as today).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 class TestCountsFromHtml(unittest.TestCase):
@@ -59,21 +59,21 @@ class TestCountsFromHtml(unittest.TestCase):
         self.assertEqual(counts_from_html("<html>nothing</html>"), [])
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python3 -m unittest tests.test_hb_download.TestCountsFromHtml -q`
 Expected: FAIL with `NameError: name 'counts_from_html' is not defined`
 
-- [ ] **Step 3: Implement `counts_from_html` in `hb_download.py`**
+- [x] **Step 3: Implement `counts_from_html` in `hb_download.py`**
 
 Body mirrors the tag-strip + regex loop currently in `parse_mhtml` (lines 84-91): strip tags with `re.sub(r"<[^>]*>", " ", html)`, collapse with `re.sub(r"\s+", " ", text)`, then `for fmt, size, unit in _SIZE_RE.findall(text)`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python3 -m unittest tests.test_hb_download.TestCountsFromHtml -q`
 Expected: PASS (3 tests)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add hb_download.py tests/test_hb_download.py
@@ -104,7 +104,7 @@ _UUID_RE = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-f
 _ITEM_RE = re.compile(r'\\"id\\":\\"(' + _UUID_RE + r')\\",\\"title\\":\\"(.*?)\\",\\"subTitle')
 ```
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 class TestFetchLayer(unittest.TestCase):
@@ -139,21 +139,21 @@ class TestFetchLayer(unittest.TestCase):
         self.assertEqual(expected_counts(b), {"PDF": 1})
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python3 -m unittest tests.test_hb_download.TestFetchLayer -q`
 Expected: FAIL with `ImportError`/`NameError` on the new names
 
-- [ ] **Step 3: Implement the three functions in `hb_download.py`**
+- [x] **Step 3: Implement the three functions in `hb_download.py`**
 
 `_http_get` builds `urllib.request.Request(url, headers={"User-Agent": _UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9", "Cookie": cookie})`, opens with `timeout=30`, and returns `resp.read().decode("utf-8", "replace")`. `fetch_library` returns `[Bundle(name=json.loads('"' + t + '"'), key=k, files=[]) for k, t in _ITEM_RE.findall(_http_get(_LIBRARY_URL, cookie))]` — the `json.loads` decodes the `\u0026` and `\"` escapes the flight data uses in titles. `fill_counts` returns `replace(bundle, files=counts_from_html(_http_get(_LIBRARY_URL + "/" + bundle.key, cookie)))`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python3 -m unittest tests.test_hb_download.TestFetchLayer -q`
 Expected: PASS (4 tests)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add hb_download.py tests/test_hb_download.py
@@ -174,7 +174,7 @@ git commit -m "feat: fetch library index and bundle detail counts over HTTP"
   - `save_manifest(path: str, bundles: list[Bundle]) -> None` — write JSON list of `{"name", "key", "files": [{"fmt", "size_mb"}]}`.
   - `load_manifest(path: str) -> list[Bundle]` — read and rebuild `Bundle`/`FileEntry` objects.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 class TestManifest(unittest.TestCase):
@@ -196,21 +196,21 @@ class TestManifest(unittest.TestCase):
             self.assertNotIn("ory_session_", open(p).read())
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `python3 -m unittest tests.test_hb_download.TestManifest -q`
 Expected: FAIL with `NameError` on `save_manifest`
 
-- [ ] **Step 3: Implement both functions in `hb_download.py`**
+- [x] **Step 3: Implement both functions in `hb_download.py`**
 
 `save_manifest` writes `json.dump([{"name": b.name, "key": b.key, "files": [{"fmt": f.fmt, "size_mb": f.size_mb} for f in b.files]} for b in bundles], fh)`. `load_manifest` reads and reconstructs. Use `default=str` is not needed; floats and strings serialize directly.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `python3 -m unittest tests.test_hb_download.TestManifest -q`
 Expected: PASS (2 tests)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add hb_download.py tests/test_hb_download.py
@@ -240,7 +240,7 @@ Control flow to implement, in order:
 7. `--dry-run`: print the plan (as today) and `return 0` — **before** any cookie resolution.
 8. `cookie = get_cookie(...)`; `ensure_humble_cli()`; auth; download loop (as today), but skip a bundle whose `b.files` is empty (a keys-only purchase) with `print(f"{b.name}: no downloadable files; skipped")` and `continue`, before `os.makedirs`.
 
-- [ ] **Step 1: Rewrite `TestMain` (delete snapshot-dependent tests, add these)**
+- [x] **Step 1: Rewrite `TestMain` (delete snapshot-dependent tests, add these)**
 
 ```python
 KEY = "11111111-2222-3333-4444-555555555555"
@@ -406,21 +406,21 @@ class TestMain(unittest.TestCase):
 
 Also delete from the test file: `MHTML`, `HAS_SNAPSHOTS`, `_MATH`, `MATH_KEY`, `synth_mhtml`, and the classes `TestParseMhtml`, `TestParseMhtmlEdgeCases`, `TestManifestSynthetic`; update the module import line to import the new names. Keep `TestCookie`, `TestEnsureTool`, `TestVerify`, `TestRunDownload`, `TestVerifyZeroByte` but replace `MATH_KEY` in `TestRunDownload` with `KEY`.
 
-- [ ] **Step 2: Run the suite to verify failures**
+- [x] **Step 2: Run the suite to verify failures**
 
 Run: `python3 -m unittest discover -s tests -q`
 Expected: FAIL — `TestMain` methods error on the old `main` behavior (dry-run demands a cookie, no `--refresh`/`--manifest`).
 
-- [ ] **Step 3: Implement the new `main` control flow in `hb_download.py`**
+- [x] **Step 3: Implement the new `main` control flow in `hb_download.py`**
 
 Add `--manifest` and `--refresh` arguments; implement the eight-step flow above. Keep `get_cookie`, `ensure_humble_cli`, `run_download`, and `verify_bundle` unchanged.
 
-- [ ] **Step 4: Run the suite to verify it passes**
+- [x] **Step 4: Run the suite to verify it passes**
 
 Run: `python3 -m unittest discover -s tests -q`
 Expected: PASS with zero snapshots (roughly 20 tests; no skips).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add hb_download.py tests/test_hb_download.py
@@ -438,21 +438,21 @@ git commit -m "feat: main uses cached manifest; --refresh, offline dry-run, --bu
 **Interfaces:**
 - Produces: no remaining `*.mhtml` input path; the module imports `quopri` and `glob` are removed if now unused.
 
-- [ ] **Step 1: Verify no references remain**
+- [x] **Step 1: Verify no references remain**
 
 Run: `grep -rn "parse_mhtml\|_split_mhtml\|_html_part\|quopri\|glob\|mhtml_dir" hb_download.py tests/`
 Expected: only the deletion targets; after editing, zero matches in `hb_download.py`.
 
-- [ ] **Step 2: Delete the dead code and unused imports**
+- [x] **Step 2: Delete the dead code and unused imports**
 
 Remove `parse_mhtml`, `_split_mhtml`, `_html_part`, the `glob.glob`-based `load_manifest`, the `mhtml_dir = ...` line in `main`, and the `import glob`, `import quopri` lines. Rewrite the module docstring to describe the cookie-driven fetch (reference the new spec path).
 
-- [ ] **Step 3: Run the full suite**
+- [x] **Step 3: Run the full suite**
 
 Run: `python3 -m unittest discover -s tests -q`
 Expected: PASS with zero snapshots.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add hb_download.py tests/test_hb_download.py
@@ -471,24 +471,24 @@ git commit -m "refactor: drop MHTML snapshot parsing"
 **Interfaces:**
 - None (docs only). Must not commit any real uuid, cookie, or account email.
 
-- [ ] **Step 1: Rewrite README "How it works" and "Setup"/"Use"**
+- [x] **Step 1: Rewrite README "How it works" and "Setup"/"Use"**
 
 New flow: save only the cookie; `python3 hb_download.py --refresh` builds the manifest; `python3 hb_download.py` downloads+verifies; `--dry-run` is offline. Remove the `.mhtml` saving instructions and the "snapshot next to the script" sentence.
 
-- [ ] **Step 2: Update AGENTS.md**
+- [x] **Step 2: Update AGENTS.md**
 
 Replace the "MHTML parsing details" and "What this repo is" sections with: the index URL and `bundleItems`/`subTitle` regex fact; the detail-page `FMT (N MB)` tokens fact; the `~/.config/humblebundle/manifest.json` location; the per-fetch flakiness note now applied to `--refresh`. Keep the cookie-leak and serial ToS invariants.
 
-- [ ] **Step 3: Update HANDOFF.md**
+- [x] **Step 3: Update HANDOFF.md**
 
 Replace "Task 1 — New purchase end-to-end test" with a `--refresh`-based recipe (run `--refresh`, then `--dry-run`, then download). Note the five new bundles the index now shows. Record the title-continuity check (compare index titles to old snapshot stems).
 
-- [ ] **Step 4: Verify no secrets staged**
+- [x] **Step 4: Verify no secrets staged**
 
 Run: `grep -rE "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|ory_session_[A-Za-z0-9]{6,}=" --exclude='*.mhtml' README.md AGENTS.md HANDOFF.md`
 Expected: no matches.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add README.md AGENTS.md HANDOFF.md
@@ -499,7 +499,7 @@ git commit -m "docs: cookie-driven library fetch workflow"
 
 ## Final verification (after all tasks)
 
-- [ ] `python3 -m unittest discover -s tests -q` — PASS with zero snapshots.
-- [ ] `python3 hb_download.py --dry-run` (no cookie) — prints the plan from the cache, exit 0.
-- [ ] `python3 hb_download.py --refresh` — rebuilds `~/.config/humblebundle/manifest.json` from the live library; confirm 14 bundles appear and the counts for Math read `PDF 19 / EPUB 18`.
-- [ ] `python3 hb_download.py` — downloads the five new bundles and verifies existing ones (old folders re-used if titles match the old stems).
+- [x] `python3 -m unittest discover -s tests -q` — PASS with zero snapshots.
+- [x] `python3 hb_download.py --dry-run` (no cookie) — prints the plan from the cache, exit 0.
+- [x] `python3 hb_download.py --refresh` — rebuilds `~/.config/humblebundle/manifest.json` from the live library; confirm 14 bundles appear and the counts for Math read `PDF 19 / EPUB 18`.
+- [x] `python3 hb_download.py` — downloads the five new bundles and verifies existing ones (old folders re-used if titles match the old stems).
