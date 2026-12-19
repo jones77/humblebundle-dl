@@ -74,7 +74,9 @@ It deliberately does not reimplement Humble auth or URL signing.
   with a future `expiresAt`: the site itself refuses to sign those files, so
   no client can fetch them. Verified 2026-12-19 on two Image '10s products
   (holds can lift within a day or two — re-run to catch the lift; otherwise
-  use Humble's "Email links" option or support).
+  use Humble's "Email links" option or support). A whole bundle can be held
+  the same way: "European Comics Showcase by Ablaze and NBM" returned "no
+  signed URL offered" for all 39 products on 2026-12-19.
 
 - `--version` prints `dev` when installed from source via `go install
   ./cmd/humble-cli`; the release tag injection only runs in the tagged
@@ -170,6 +172,17 @@ tests remain; the suite builds synthetic fixtures and needs no cookie, no
 network, and no `.mhtml` files. Test additions follow strict RED→GREEN: watch
 each test fail before implementing.
 
+Before pushing, scrub for personal data:
+
+```bash
+grep -rEn "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|ory_session_[A-Za-z0-9]{6,}=" --exclude='*.mhtml' --exclude-dir=__pycache__ .
+```
+
+Only the suite's synthetic test keys (`11111111-2222-3333-4444-555555555555`,
+`99999999-9999-4999-8999-999999999999`) and their copies in the plan doc may
+appear. Placeholder strings like `ory_session_XXXXX=PASTE_VALUE` are fine;
+the cookie-file path is not. Anything else is a leak.
+
 ## Known deferred items (not bugs to "discover")
 
 - `ensure_humble_cli` reacts only to a missing binary, not to a broken one
@@ -185,3 +198,9 @@ each test fail before implementing.
   the index parse (the capture cannot bridge the `\",\"` field boundary).
   A naive loosening would reintroduce the ~93 KB flight-data bridging
   bug. Accepted boundary; leave it unless a real title ever hits it.
+- Test pin: two bundles under one `--out` root count independently; no
+  test covers the pair yet.
+- Upstream the humble-cli patch (open action, deferred 2026-12-19): file
+  an issue/PR on smbl64/humble-cli with `patches/0001-*.patch` and the
+  partial-`signedUrls` repro. When merged, bump the tool, drop the local
+  patch, and prune the patches/README "Required" wording.
