@@ -227,6 +227,70 @@ func TestRunFlagParseErrorExits2(t *testing.T) {
 	}
 }
 
+func TestRunPositionalArgumentRejected(t *testing.T) {
+	// Final-review fix: the flag package stops parsing at the first
+	// non-flag token, so a positional word (a user forgetting the
+	// "--", or any stray token) must be rejected before any mode
+	// runs. Before the fix, "hbdl status" fell through to the
+	// download run and, with a cookie, a tool, and a manifest
+	// present, silently started network downloads. The fixture
+	// supplies a working tool and a live HB_COOKIE so the
+	// fall-through world is observable: the fake tool would log its
+	// --version and auth calls. With the fix no mode runs at all.
+	_, _, logPath := normalFixture(t)
+	t.Setenv("HB_COOKIE", goodCookie)
+
+	var out strings.Builder
+	code := Run([]string{"status"}, &out)
+	if code != 2 {
+		t.Fatalf("Run(status) = %d, want 2; output:\n%s", code, out.String())
+	}
+	if got, want := out.String(), "error: unexpected argument(s): status\n"; got != want {
+		t.Errorf("Run(status) output = %q, want %q", got, want)
+	}
+
+	// Several positionals join with one space in the error line.
+	var out2 strings.Builder
+	code = Run([]string{"status", "extra"}, &out2)
+	if code != 2 {
+		t.Fatalf("Run(status extra) = %d, want 2; output:\n%s", code, out2.String())
+	}
+	if got := out2.String(); !strings.Contains(got, "unexpected argument(s): status extra") {
+		t.Errorf("Run(status extra) output = %q, want the joined arguments named", got)
+	}
+
+	// No mode ran in either call: the fake tool's log file exists
+	// only after an invocation, so its absence proves no --version,
+	// no auth, no download.
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Errorf("a mode ran (fake tool log exists, stat err = %v), want no tool calls at all", err)
+	}
+}
+
+func TestRunHelpPrintsUsageExits0(t *testing.T) {
+	// Ruling K: --help is a request, not an error. Run prints the
+	// flag defaults through the caller's writer and returns 0 —
+	// never the bare "error: flag: help requested" line, never 2.
+	t.Setenv("HOME", t.TempDir())
+	var out strings.Builder
+	code := Run([]string{"--help"}, &out)
+	if code != 0 {
+		t.Fatalf("Run(--help) = %d, want 0; output:\n%s", code, out.String())
+	}
+	got := out.String()
+	if strings.Contains(got, "error") {
+		t.Errorf("Run(--help) output reports an error: %q", got)
+	}
+	// The usage must list the flags. PrintDefaults renders each
+	// name on its own line; the bare names avoid coupling the pin
+	// to the dash count.
+	for _, name := range []string{"cookie", "formats", "refresh", "status"} {
+		if !strings.Contains(got, name) {
+			t.Errorf("Run(--help) output %q does not list flag %q", got, name)
+		}
+	}
+}
+
 // writeManifest saves a synthetic manifest for the offline-mode tests
 // and returns its path. The bundles use the suite's synthetic uuids.
 func writeManifest(t *testing.T, dir string, bundles ...Bundle) string {

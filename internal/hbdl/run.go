@@ -1,6 +1,7 @@
 package hbdl
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -10,9 +11,12 @@ import (
 )
 
 // Run is the hbdl entry point. It parses args as a fresh flag set on
-// every call, then dispatches to the mode the flags select. Every
-// user-facing line goes through stdout; Run never writes to os.Stdout
-// or os.Stderr itself, so the caller owns all output.
+// every call, then dispatches to the mode the flags select. Run's own
+// user-facing lines all go through stdout; Run never writes to
+// os.Stdout or os.Stderr itself. The humble-cli child process is the
+// one exception by design: its stdout/stderr pass through to this
+// process's own os.Stdout/os.Stderr, because download progress is
+// user-facing (production main passes os.Stdout, so nothing diverges).
 //
 // Exit codes follow the Python contract: 0 fully verified, 1 anything
 // missing or failed, 2 setup errors (cookie, tool, flags, cache).
@@ -39,7 +43,28 @@ func Run(args []string, stdout io.Writer) int {
 		"manifest cache, then exit")
 	status := fs.Bool("status", false, "report per-bundle download progress from disk")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			// --help is a request, not an error (Ruling K): print
+			// the flag defaults through the caller's writer and
+			// return 0. SetOutput(io.Discard) above silenced the
+			// flag package's own usage dump, so point the output
+			// at the writer before PrintDefaults.
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return 0
+		}
 		fmt.Fprintf(stdout, "error: %v\n", err)
+		return 2
+	}
+	// A positional token is a setup error: the flag package stops
+	// parsing at the first non-flag argument, so no flag after it
+	// takes effect, and the run must not fall through to a mode —
+	// a mistyped subcommand ("hbdl status") would otherwise start a
+	// real download run. The Python predecessor exited 2 on
+	// unrecognized arguments; keep that contract.
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stdout, "error: unexpected argument(s): %s\n",
+			strings.Join(fs.Args(), " "))
 		return 2
 	}
 
