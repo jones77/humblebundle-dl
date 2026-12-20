@@ -46,11 +46,11 @@
 - Produces: `func ResolveCookie(cookieArg, cookieFile string) (string, error)` — reads `HB_COOKIE` from the environment itself; precedence `cookieArg` > `HB_COOKIE` > `cookieFile` > default path. Rejects any value that is not `ory_session_<suffix>=<value>`. Error strings are fixed copy.
 - Produces: `func DefaultCookiePath() string` and `func DefaultManifestPath() string` — both derive from `os.UserHomeDir()` at call time, so tests override `HOME` with `t.Setenv`.
 
-- [ ] **Step 1: Scaffold the module**
+- [x] **Step 1: Scaffold the module**
 
 `go mod init humblebundle-dl`; create the stub `cmd/hbdl/main.go`; create an empty-for-now `internal/hbdl/cookie.go` with `package hbdl`. Verify: `go build ./...` exits 0.
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 ```go
 const goodCookie = "ory_session_a=VAL"
@@ -76,21 +76,21 @@ func TestCookieMissing(t *testing.T) {
 }
 ```
 
-- [ ] **Step 3: Run, expect failure**
+- [x] **Step 3: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run TestCookie -v`
 Expected: FAIL, `undefined: ResolveCookie`.
 
-- [ ] **Step 4: Implement `cookie.go`**
+- [x] **Step 4: Implement `cookie.go`**
 
 Port `get_cookie` from `hb_download.py:186-216`: precedence chain, strip, prefix + `=` validation, the two fixed error messages (legacy-cookie explanation; the four-source hint). No dynamic values in errors beyond the given path.
 
-- [ ] **Step 5: Run, expect pass**
+- [x] **Step 5: Run, expect pass**
 
 Run: `go test ./internal/hbdl -run TestCookie -v`
 Expected: PASS, 5 tests.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add go.mod cmd/hbdl/main.go internal/hbdl/cookie.go internal/hbdl/cookie_test.go
@@ -107,7 +107,7 @@ git commit -m "feat: module scaffold and cookie resolution"
 - Produces: `var LibraryURL = "https://www.humblebundle.com/home/library"` (package var; later tests override it to an httptest URL).
 - Produces: `func GetPage(url, cookie string) (string, error)` — `http.Client{Timeout: 30 * time.Second}`; headers: the browser User-Agent from `hb_download.py:80-81`, Accept, Accept-Language, and `Cookie`; returns the body as a string (Go converts invalid UTF-8 to replacement runes natively, matching the Python `errors="replace"`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestGetPageSendsCookieAndUA(t *testing.T) {
@@ -119,19 +119,19 @@ func TestGetPageHTTPError(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run TestGetPage -v`
 Expected: FAIL, `undefined: GetPage`.
 
-- [ ] **Step 3: Implement `fetch.go` per the Interfaces block**
+- [x] **Step 3: Implement `fetch.go` per the Interfaces block**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -run TestGetPage -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/fetch.go internal/hbdl/fetch_test.go
@@ -155,7 +155,7 @@ type Bundle struct { Name string; Key string; Products []Product }
 
 - Produces: `func ParseIndex(html string) []Bundle` — port `_ITEM_RE` from `hb_download.py:83-85`: uuid + title capture anchored at `\",\"subTitle` so the capture cannot cross a field boundary (the ~93 KB flight-row bridging guard). Decode the title by `json.Unmarshal` of a quoted string (handles `\uXXXX`). Bundle.Name replaces `:` with `_` (folder continuity).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestParseIndexDecodesAndSanitizes(t *testing.T) {
@@ -173,19 +173,19 @@ func TestParseIndexEmptyOnLoginWall(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run TestParseIndex -v`
 Expected: FAIL, `undefined: ParseIndex`.
 
-- [ ] **Step 3: Implement `ParseIndex` and the three types in `parse.go`**
+- [x] **Step 3: Implement `ParseIndex` and the three types in `parse.go`**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -run TestParseIndex -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/parse.go internal/hbdl/parse_test.go
@@ -203,7 +203,7 @@ git commit -m "feat: parse library index flight rows"
 - Produces: `func ParseDetail(html string) []Product`.
 - Extraction algorithm (the tests do not determine it): find the offset of `entitlements`; undo the RSC escaping in the region (`\"` -> `"`; titles containing page-level escaped quotes are an accepted boundary, as in the index parse); brace-scan from the enclosing `{` to the object end; `json.Unmarshal` into `map[string]any`; walk `entitlements.downloads[]` in order; keep an entry only if it has a `downloads[].downloadStruct[]` row with a non-empty `url.web`; number kept entries 1..N in `Item`; per row: `Name` = base name of `url.web`, `Fmt` = upper(`name`), `SizeBytes` = `fileSize` (byte-exact; probe evidence 2026-12-19: `9010728` renders as `8.6 MB`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestParseDetailProducts(t *testing.T) {
@@ -219,19 +219,19 @@ func TestParseDetailNoEntitlements(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run TestParseDetail -v`
 Expected: FAIL, `undefined: ParseDetail`.
 
-- [ ] **Step 3: Implement `ParseDetail` per the algorithm above**
+- [x] **Step 3: Implement `ParseDetail` per the algorithm above**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -run TestParseDetail -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/parse.go internal/hbdl/parse_test.go
@@ -261,7 +261,7 @@ func SaveManifest(path string, m Manifest) error
 - Save: `os.MkdirAll` on the parent (fresh machine); write to `path+".tmp"` opened with perm 0600, then `os.Rename` over the target (no half-written manifest window).
 - Load: `json.NewDecoder` with `DisallowUnknownFields`; `Version != 2` -> error "manifest is not version 2; run --refresh" (today's v1 file at the path rejects cleanly).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestManifestRoundtrip(t *testing.T) {
@@ -286,19 +286,19 @@ func TestManifestHasNoCookie(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run TestManifest -v`
 Expected: FAIL, `undefined: LoadManifest`.
 
-- [ ] **Step 3: Implement `manifest.go` per the Interfaces block**
+- [x] **Step 3: Implement `manifest.go` per the Interfaces block**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -run 'TestManifest|TestSave' -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/manifest.go internal/hbdl/manifest_test.go
@@ -325,7 +325,7 @@ func (b Bundle) View(formats []string) []Product  // lowercase-set filter
 
 - Rules: `File.Complete` is `found[f.Name] >= f.SizeBytes`; if `SizeBytes <= 0`, a nonzero file is complete. A zero-byte file is never complete. `ScanFound` walks recursively; a missing dir returns an empty map and no error. `View` keeps products with at least one file whose `Fmt` (lowercased) is in the set.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestFileCompleteByteExact(t *testing.T) {
@@ -352,19 +352,19 @@ func TestRecordTwoBundlesIndependent(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run 'TestFile|TestProduct|TestStray|TestBundleView|TestScanFound|TestRecord' -v`
 Expected: FAIL, undefined symbols.
 
-- [ ] **Step 3: Implement `record.go` per the Interfaces block**
+- [x] **Step 3: Implement `record.go` per the Interfaces block**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -v`
 Expected: PASS (whole package).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/record.go internal/hbdl/record_test.go
@@ -392,7 +392,7 @@ func DownloadProduct(key string, item int, formats []string, dir string) error
 - `DownloadProduct`: argv exactly `download <key> -i <item> -c` plus one `-f <fmt>` per format in the given order; `cmd.Dir = dir`; Stdout/Stderr pass through to the process; failure -> error `humble-cli download failed (exit N)`, no argv in the message.
 - Test helper (lives in `runner_test.go`; Task 10 reuses it): `func fakeTool(t *testing.T) string` — writes an executable `humble-cli` shell script into a temp dir, prepends it to `PATH` via `t.Setenv`, records `"$PWD $@"` into the file named by env `FAKE_LOG`, and honors `FAKE_VERSION_FAIL`, `FAKE_AUTH_FAIL`, `FAKE_DOWNLOAD_FAIL` (each makes that subcommand fail).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestCheckToolMissing(t *testing.T) {
@@ -416,19 +416,19 @@ func TestDownloadProductFailure(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run 'TestCheckTool|TestAuth|TestDownloadProduct' -v`
 Expected: FAIL, undefined symbols.
 
-- [ ] **Step 3: Implement `runner.go` and the `fakeTool` helper**
+- [x] **Step 3: Implement `runner.go` and the `fakeTool` helper**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/runner.go internal/hbdl/runner_test.go
@@ -447,7 +447,7 @@ git commit -m "feat: humble-cli runner with leak-safe auth"
 - Produces: `func Run(args []string, stdout io.Writer) int` — parses flags fresh per call via `flag.NewFlagSet("hbdl", flag.ContinueOnError)`; flags exactly: `--cookie`, `--cookie-file`, `--out` (default `~/humblebundle-downloads`), `--formats` (default `pdf,epub,cbz,cbr,cb7,mobi`), `--dry-run`, `--bundle`, `--manifest` (default `DefaultManifestPath()`), `--refresh`, `--status`.
 - Refresh flow: resolve cookie; `GetPage(LibraryURL)`; `ParseIndex`; empty -> print the cookie hint, return 2; per bundle serially `GetPage(LibraryURL + "/" + key)` then `ParseDetail`; `SaveManifest`; print `refreshed N bundles -> <path>`; return 0.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestRefreshWritesManifest(t *testing.T) {
@@ -463,19 +463,19 @@ func TestRefreshEmptyLibraryExits2(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run TestRefresh -v`
 Expected: FAIL, `undefined: Run`.
 
-- [ ] **Step 3: Implement `run.go` (flags + refresh) and rewire `main.go`**
+- [x] **Step 3: Implement `run.go` (flags + refresh) and rewire `main.go`**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go build ./... && go test ./internal/hbdl -run TestRefresh -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/run.go internal/hbdl/run_test.go cmd/hbdl/main.go
@@ -495,7 +495,7 @@ git commit -m "feat: Run entry point; --refresh writes manifest v2"
 - Selection (`--bundle`): exact key, else case-insensitive name substring; no match -> 2; ambiguous -> 2 listing the names.
 - `--formats`: split on comma, trim, lowercase; empty -> 2.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestDryRunOffline(t *testing.T) {
@@ -525,19 +525,19 @@ func TestStatusReportsRemaining(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run 'TestDryRun|TestMissingManifest|TestBundle|TestFormatsEmpty|TestStatus' -v`
 Expected: FAIL on the new behaviors.
 
-- [ ] **Step 3: Implement the three mode blocks in `run.go`**
+- [x] **Step 3: Implement the three mode blocks in `run.go`**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/run.go internal/hbdl/run_test.go
@@ -554,7 +554,7 @@ git commit -m "feat: offline --dry-run and --status with selection"
 - Consumes: `ResolveCookie`, `CheckTool`, `Auth`, `DownloadProduct`, `Bundle.View`, `ScanFound`, `Product.Complete`, `Product.Remaining`, the `fakeTool` helper from Task 7.
 - Flow: resolve cookie; `CheckTool` (error -> 2); `Auth(cookie)` (error -> 2 with the fixed message); per selected bundle: `view := b.View(formats)`; empty view -> print `<name>: no downloadable files; skipped`; `os.MkdirAll(<out>/<name>)`; `found := ScanFound(dir)`; per incomplete product in view, serially: `DownloadProduct(b.Key, p.Item, formats, dir)`; after each call `found = ScanFound(dir)`; end of bundle: no remaining files -> `<name>: OK (T/T)`; else `<name>: [FAILED (humble-cli exit N) ]MISSING R (D/T)` followed by one `  remaining: <file>` line per file. Return 0 iff no selected bundle is missing or failed.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```go
 func TestNormalRunCompleteProductGetsNoCall(t *testing.T) {
@@ -592,19 +592,19 @@ func TestFormatsFilterOK(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run, expect failure**
+- [x] **Step 2: Run, expect failure**
 
 Run: `go test ./internal/hbdl -run 'TestNormalRun|TestNoOpCall|TestFailedProduct|TestKeysOnly|TestAuthFailure|TestFormatsFilter' -v`
 Expected: FAIL on the new behaviors.
 
-- [ ] **Step 3: Implement the run loop in `run.go` per the flow above**
+- [x] **Step 3: Implement the run loop in `run.go` per the flow above**
 
-- [ ] **Step 4: Run, expect pass**
+- [x] **Step 4: Run, expect pass**
 
 Run: `go test ./internal/hbdl -v && go vet ./...`
 Expected: PASS, vet clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/hbdl/run.go internal/hbdl/run_test.go
@@ -648,19 +648,19 @@ No code changes. Tick the outcomes here.
 - Modify: `AGENTS.md`, `README.md`, `.gitignore`
 - Delete: `hb_download.py`, `tests/` (tracked test file via `git rm`; untracked `__pycache__` leftovers via `rm -rf`)
 
-- [ ] **Step 1: Rewrite `AGENTS.md`**
+- [x] **Step 1: Rewrite `AGENTS.md`**
 
 What this repo is: `hbdl`, a Go program that orchestrates unchanged humble-cli per product and records every file. Keep every site fact and humble-cli fact (still true). Keep the cookie invariants and the scrub command. Update: build/test commands (`go build ./...`, `go vet ./...`, `go test ./...`), workflow recipes (`hbdl --refresh`, `hbdl --status`, `hbdl`, re-run until OK), exit codes (0/1/2 with `--status`), the manifest v2 shape (`version`, per-product rows, byte-exact `size_bytes`). Remove: the Python stdlib constraint, the unittest command, and the fixed deferred items (broken-binary check now handled by `CheckTool`; the size-regex quirks deleted with the count regex; per-file size verification now real; the two-bundles test pin closed). Keep as deferred: the upstream humble-cli patch action, the escaped-quote title boundary.
 
-- [ ] **Step 2: Rewrite `README.md`**
+- [x] **Step 2: Rewrite `README.md`**
 
 Build (`go build ./cmd/hbdl`), usage with the `hbdl` commands, `--status` in the list, the Go test command. Keep the privacy note and the required-patch section unchanged in substance.
 
-- [ ] **Step 3: Update `.gitignore`**
+- [x] **Step 3: Update `.gitignore`**
 
 Drop `__pycache__/`; add `/hbdl`.
 
-- [ ] **Step 4: Remove the Python program**
+- [x] **Step 4: Remove the Python program**
 
 ```bash
 git rm hb_download.py tests/test_hb_download.py
@@ -668,24 +668,24 @@ rm -rf tests __pycache__
 ```
 Leave `.hb_download.py.swp` untouched (editor state).
 
-- [ ] **Step 5: Full gate**
+- [x] **Step 5: Full gate**
 
 Run: `go build ./... && go vet ./... && go test ./...`
 Expected: all green.
 
-- [ ] **Step 6: Personal-data scrub**
+- [x] **Step 6: Personal-data scrub**
 
 Run the grep from AGENTS.md (`[0-9a-f]{8}-...uuid...|ory_session_...=` over the repo, excluding `*.mhtml`, `__pycache__`).
 Expected: only the two synthetic uuids and placeholder strings.
 
-- [ ] **Step 7: Commit the removal, then the docs**
+- [x] **Step 7: Commit the removal, then the docs**
 
 ```bash
 git add -A && git commit -m "chore: remove the Python wrapper and its tests"
 git add AGENTS.md README.md .gitignore && git commit -m "docs: AGENTS and README for the hbdl Go port"
 ```
 
-- [ ] **Step 8: State check**
+- [x] **Step 8: State check**
 
 Run: `git status`
 Expected: clean tree.
