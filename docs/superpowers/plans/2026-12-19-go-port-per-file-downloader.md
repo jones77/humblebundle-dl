@@ -615,16 +615,16 @@ git commit -m "feat: per-product download loop with derived record"
 
 **Files:** none. Live, serial, with the stored cookie at `~/.config/humblebundle/cookie` (user grant, spec Constraints). The probe bundle is Math for Programmers; read its key from the manifest written in Step 1. No real uuid belongs in this file — the scrub grep runs over the repo.
 
-- [ ] **Step 1: Live refresh**
+- [x] **Step 1: Live refresh**
 
 Run: `go run ./cmd/hbdl --refresh`
 Expected: `refreshed 14 bundles -> ~/.config/humblebundle/manifest.json`. The v1 cache file is replaced (by design; it is regenerable).
 
-- [ ] **Step 2: Cross-check the manifest against humble-cli**
+- [x] **Step 2: Cross-check the manifest against humble-cli**
 
 Set `KEY` to the Math for Programmers key from the manifest. Run: `humble-cli details "$KEY"`. Expected: 19 items; the manifest's Math for Programmers bundle has 19 products and 37 files (19 PDF + 18 EPUB). Mismatch: STOP and report.
 
-- [ ] **Step 3: `-i` probe — numbering and the name rule**
+- [x] **Step 3: `-i` probe — numbering and the name rule**
 
 ```bash
 mkdir -p /tmp/opencode/hbdl-live && cd /tmp/opencode/hbdl-live
@@ -633,12 +633,12 @@ find . -type f -printf '%s %p\n'
 ```
 Expected: one folder `Classic Computer Science Problems in Python` holding one PDF whose size is at least the manifest's `size_bytes` for that file. Any other folder or file name: STOP and report — the `-i` assumption or the name-match rule broke; do not trust the loop.
 
-- [ ] **Step 4: Live status against the real tree**
+- [x] **Step 4: Live status against the real tree**
 
 Run: `go run ./cmd/hbdl --status`
 Expected: bundles the old tool verified OK report complete. If a previously-OK bundle reports most files missing: STOP and report — the spec's name-mismatch risk materialized; do not ship.
 
-- [ ] **Step 5: Nothing to commit**
+- [x] **Step 5: Nothing to commit**
 
 No code changes. Tick the outcomes here.
 
