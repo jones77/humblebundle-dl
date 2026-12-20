@@ -227,20 +227,6 @@ func TestRunFlagParseErrorExits2(t *testing.T) {
 	}
 }
 
-func TestRunNoModeYetExits2(t *testing.T) {
-	// Interim pin: only --refresh is implemented. Task 9 deletes
-	// this test when the offline modes replace the stub.
-	t.Setenv("HOME", t.TempDir())
-	var out strings.Builder
-	code := Run(nil, &out)
-	if code != 2 {
-		t.Fatalf("Run(nil) = %d, want 2", code)
-	}
-	if got, want := out.String(), "error: no mode implemented yet\n"; got != want {
-		t.Errorf("Run(nil) output = %q, want %q", got, want)
-	}
-}
-
 // writeManifest saves a synthetic manifest for the offline-mode tests
 // and returns its path. The bundles use the suite's synthetic uuids.
 func writeManifest(t *testing.T, dir string, bundles ...Bundle) string {
@@ -476,4 +462,269 @@ func TestStatusReportsRemaining(t *testing.T) {
 			t.Errorf("Run(--status --formats pdf) output = %q, want %q", got, want)
 		}
 	})
+}
+
+// fakeLogLines reads the fake tool's call log. The fake appends one
+// "<pwd> <argv>" line per invocation, and a normal run's setup calls
+// (--version, auth) land there too, so "no download calls" means no
+// line names the download subcommand, never an empty file.
+func fakeLogLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read FAKE_LOG %s: %v", path, err)
+	}
+	s := strings.TrimSpace(string(data))
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// normalFixture wires the scaffolding shared by every normal-run
+// test: fresh HOME (no real cookie file), a scrubbed HB_COOKIE, the
+// fake tool first on PATH, FAKE_LOG in its own temp file, an empty
+// output root, and a manifest holding the given bundles. The test
+// then pre-creates files, sets the FAKE_*_FAIL vars it needs, runs,
+// and reads the log.
+func normalFixture(t *testing.T, bundles ...Bundle) (manifestPath, out, logPath string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HB_COOKIE", "")
+	fakeTool(t)
+	logPath = filepath.Join(t.TempDir(), "fake.log")
+	t.Setenv("FAKE_LOG", logPath)
+	out = t.TempDir()
+	manifestPath = writeManifest(t, t.TempDir(), bundles...)
+	return manifestPath, out, logPath
+}
+
+func TestNormalRunCompleteProductGetsNoCall(t *testing.T) {
+	// R4: a complete product gets no call. The file sits on disk at
+	// the manifest's exact size, so the loop's first scan satisfies
+	// the product and humble-cli is never invoked for it.
+	p, out, logPath := normalFixture(t, Bundle{
+		Name: "Math", Key: keyA, Products: []Product{
+			{Name: "A Book", Item: 1, Files: []File{
+				{Name: "book.pdf", Fmt: "PDF", SizeBytes: 3},
+			}},
+		},
+	})
+	dir := filepath.Join(out, "Math")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "book.pdf"), make([]byte, 3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout strings.Builder
+	code := Run([]string{"--cookie", goodCookie, "--formats", "pdf",
+		"--manifest", p, "--out", out}, &stdout)
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0; output:\n%s", code, stdout.String())
+	}
+	if got, want := stdout.String(), "Math: OK (1/1)\n"; got != want {
+		t.Errorf("Run output = %q, want %q", got, want)
+	}
+	for _, line := range fakeLogLines(t, logPath) {
+		if strings.Contains(line, "download") {
+			t.Errorf("complete product still got a call: %q", line)
+		}
+	}
+}
+
+func TestNoOpCallStillReportsMissing(t *testing.T) {
+	// Review Focus 1: the disk is the truth, never the call's exit
+	// code. The fake download exits 0 and lands nothing, so a verdict
+	// taken from exit codes would read as OK. The rescan after the
+	// call must drive the verdict: MISSING plus the file's name.
+	p, out, logPath := normalFixture(t, Bundle{
+		Name: "Math", Key: keyA, Products: []Product{
+			{Name: "A Book", Item: 1, Files: []File{
+				{Name: "book.pdf", Fmt: "PDF", SizeBytes: 3},
+			}},
+		},
+	})
+
+	var stdout strings.Builder
+	code := Run([]string{"--cookie", goodCookie, "--formats", "pdf",
+		"--manifest", p, "--out", out}, &stdout)
+	if code != 1 {
+		t.Fatalf("Run = %d, want 1; output:\n%s", code, stdout.String())
+	}
+	want := "Math: MISSING 1 (0/1)\n" + "  remaining: book.pdf\n"
+	if got := stdout.String(); got != want {
+		t.Errorf("Run output = %q, want %q", got, want)
+	}
+	// The call did happen — cwd set to the bundle folder, the
+	// requested -f flags — so the MISSING verdict is about the disk,
+	// not about a skipped call.
+	var calls []string
+	for _, line := range fakeLogLines(t, logPath) {
+		if strings.Contains(line, "download") {
+			calls = append(calls, line)
+		}
+	}
+	wantCall := filepath.Join(out, "Math") + " download " + keyA + " -i 1 -c -f pdf"
+	if !reflect.DeepEqual(calls, []string{wantCall}) {
+		t.Errorf("download calls = %q, want [%q]", calls, wantCall)
+	}
+}
+
+func TestFailedProductReportsRemaining(t *testing.T) {
+	// A failed call costs one product, not the bundle: the loop
+	// records the failure, still derives the verdict from the disk,
+	// and names the remaining file. Exit 3 (not 1) proves the number
+	// is extracted from the runner's fixed error text. Ports
+	// test_failed_download_still_reports_counts.
+	p, out, _ := normalFixture(t, Bundle{
+		Name: "Math", Key: keyA, Products: []Product{
+			{Name: "A Book", Item: 1, Files: []File{
+				{Name: "book.pdf", Fmt: "PDF", SizeBytes: 3},
+			}},
+		},
+	})
+	t.Setenv("FAKE_DOWNLOAD_FAIL", "3")
+
+	var stdout strings.Builder
+	code := Run([]string{"--cookie", goodCookie, "--formats", "pdf",
+		"--manifest", p, "--out", out}, &stdout)
+	if code != 1 {
+		t.Fatalf("Run = %d, want 1; output:\n%s", code, stdout.String())
+	}
+	want := "Math: [FAILED (humble-cli exit 3) ]MISSING 1 (0/1)\n" +
+		"  remaining: book.pdf\n"
+	if got := stdout.String(); got != want {
+		t.Errorf("Run output = %q, want %q", got, want)
+	}
+}
+
+func TestKeysOnlyBundleSkipped(t *testing.T) {
+	// R11: a keys-only purchase (no products, so an empty view) is
+	// reported and skipped, never an error. humble-cli would have
+	// nothing to fetch, so no output folder is created either.
+	p, out, logPath := normalFixture(t, Bundle{Name: "Keys Only", Key: keyA})
+
+	var stdout strings.Builder
+	code := Run([]string{"--cookie", goodCookie, "--manifest", p, "--out", out}, &stdout)
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0; output:\n%s", code, stdout.String())
+	}
+	if got, want := stdout.String(), "Keys Only: no downloadable files; skipped\n"; got != want {
+		t.Errorf("Run output = %q, want %q", got, want)
+	}
+	for _, line := range fakeLogLines(t, logPath) {
+		if strings.Contains(line, "download") {
+			t.Errorf("keys-only bundle got a download call: %q", line)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(out, "Keys Only")); !os.IsNotExist(err) {
+		t.Errorf("keys-only bundle got an output folder (stat err = %v), want none", err)
+	}
+}
+
+func TestRunAuthFailureNoCookieLeak(t *testing.T) {
+	// Ports test_auth_failure_exits_2_without_leaking_cookie at the
+	// Run level: the auth argv carries the live cookie, so the run
+	// must print the runner's fixed copy and exit 2, never the argv.
+	// The Task 7 unit test pins Auth itself; this one takes the Run
+	// prefix because the unit test owns the bare name.
+	p, out, _ := normalFixture(t, Bundle{
+		Name: "Math", Key: keyA, Products: []Product{
+			{Name: "A Book", Item: 1, Files: []File{
+				{Name: "book.pdf", Fmt: "PDF", SizeBytes: 3},
+			}},
+		},
+	})
+	t.Setenv("FAKE_AUTH_FAIL", "1")
+
+	var stdout strings.Builder
+	code := Run([]string{"--cookie", "ory_session_x=SECRETCOOKIE",
+		"--manifest", p, "--out", out}, &stdout)
+	if code != 2 {
+		t.Fatalf("Run with failing auth = %d, want 2; output:\n%s", code, stdout.String())
+	}
+	got := stdout.String()
+	if strings.Contains(got, "SECRETCOOKIE") {
+		t.Errorf("Run output leaks the cookie: %q", got)
+	}
+	want := "error: humble-cli auth failed. Check that $HOME is writable " +
+		"(the tool stores ~/.humble-cli-key).\n"
+	if got != want {
+		t.Errorf("Run output = %q, want the fixed copy %q", got, want)
+	}
+}
+
+func TestNormalRunDoesNotFetchPages(t *testing.T) {
+	// R4: the download loop reads the manifest cache and the disk
+	// only. The library server fails the test if hit, so any GetPage
+	// on the normal path (a mistaken refresh-style fetch) is caught.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("normal run fetched a page: GET %s", r.URL.Path)
+	}))
+	t.Cleanup(srv.Close)
+	pointLibraryAt(t, srv)
+
+	p, out, _ := normalFixture(t, Bundle{
+		Name: "Math", Key: keyA, Products: []Product{
+			{Name: "A Book", Item: 1, Files: []File{
+				{Name: "book.pdf", Fmt: "PDF", SizeBytes: 3},
+			}},
+		},
+	})
+	dir := filepath.Join(out, "Math")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "book.pdf"), make([]byte, 3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout strings.Builder
+	code := Run([]string{"--cookie", goodCookie, "--formats", "pdf",
+		"--manifest", p, "--out", out}, &stdout)
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0; output:\n%s", code, stdout.String())
+	}
+	if got, want := stdout.String(), "Math: OK (1/1)\n"; got != want {
+		t.Errorf("Run output = %q, want %q", got, want)
+	}
+}
+
+func TestFormatsFilterOK(t *testing.T) {
+	// Invariant 6: verification covers only the requested formats.
+	// Both PDF rows are complete on disk and the EPUB row is absent,
+	// so a pdf-only request must report OK, not MISSING for the
+	// unrequested format. Ports
+	// test_formats_flag_limits_expected_counts.
+	p, out, _ := normalFixture(t, Bundle{
+		Name: "Math", Key: keyA, Products: []Product{
+			{Name: "A Book", Item: 1, Files: []File{
+				{Name: "book0.pdf", Fmt: "PDF", SizeBytes: 10},
+				{Name: "book1.pdf", Fmt: "PDF", SizeBytes: 20},
+				{Name: "book2.epub", Fmt: "EPUB", SizeBytes: 30},
+			}},
+		},
+	})
+	dir := filepath.Join(out, "Math")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "book0.pdf"), make([]byte, 10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "book1.pdf"), make([]byte, 20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout strings.Builder
+	code := Run([]string{"--cookie", goodCookie, "--formats", "pdf",
+		"--manifest", p, "--out", out}, &stdout)
+	if code != 0 {
+		t.Fatalf("Run = %d, want 0; output:\n%s", code, stdout.String())
+	}
+	if got, want := stdout.String(), "Math: OK (2/2)\n"; got != want {
+		t.Errorf("Run output = %q, want %q", got, want)
+	}
 }
