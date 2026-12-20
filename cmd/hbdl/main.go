@@ -2,13 +2,11 @@
 package main
 
 import (
-	"fmt"
 	"os"
+
+	"humblebundle-dl/internal/hbdl"
 )
 
 func main() {
-	// Stub: replaced by the real runner in a later task. Exit 2 keeps the
-	// "setup error" exit-code contract while the tool is incomplete.
-	fmt.Println("hbdl: under construction")
-	os.Exit(2)
+	os.Exit(hbdl.Run(os.Args[1:], os.Stdout))
 }
