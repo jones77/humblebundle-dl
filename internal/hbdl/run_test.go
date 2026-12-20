@@ -240,3 +240,240 @@ func TestRunNoModeYetExits2(t *testing.T) {
 		t.Errorf("Run(nil) output = %q, want %q", got, want)
 	}
 }
+
+// writeManifest saves a synthetic manifest for the offline-mode tests
+// and returns its path. The bundles use the suite's synthetic uuids.
+func writeManifest(t *testing.T, dir string, bundles ...Bundle) string {
+	t.Helper()
+	p := filepath.Join(dir, "manifest.json")
+	if err := SaveManifest(p, Manifest{Version: ManifestVersion, Bundles: bundles}); err != nil {
+		t.Fatalf("SaveManifest(%q) error: %v", p, err)
+	}
+	return p
+}
+
+func TestDryRunOffline(t *testing.T) {
+	// R6: dry-run is offline by design — fresh HOME (no cookie file),
+	// a stripped PATH (no humble-cli), and no server. Any cookie
+	// resolution, tool check, or fetch on this path would exit 2 here
+	// instead of 0. Ports test_dry_run_offline_without_cookie.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "")
+	t.Setenv("HB_COOKIE", "")
+
+	p := writeManifest(t, t.TempDir(), Bundle{
+		Name: "Math", Key: keyA, Products: []Product{
+			{Name: "Go in Action", Item: 1, Files: []File{
+				{Name: "goinaction.pdf", Fmt: "PDF", SizeBytes: 9010728},
+			}},
+		},
+	})
+
+	var out strings.Builder
+	code := Run([]string{"--dry-run", "--manifest", p}, &out)
+	if code != 0 {
+		t.Fatalf("Run(--dry-run) = %d, want 0; output:\n%s", code, out.String())
+	}
+	// Ruling H: the header names every bundle, the output root, and
+	// the requested formats; the per-bundle line tallies every format
+	// in the manifest row, not just the requested ones.
+	want := "dry run: 1 bundles -> " + filepath.Join(home, "humblebundle-downloads") +
+		", formats=[pdf epub cbz cbr cb7 mobi]\n" +
+		"  Math  key=" + keyA + "  PDF:1\n"
+	if got := out.String(); got != want {
+		t.Errorf("Run(--dry-run) output = %q, want %q", got, want)
+	}
+}
+
+func TestMissingManifestExits2(t *testing.T) {
+	// The manifest error text carries the fix: re-run --refresh.
+	t.Setenv("HOME", t.TempDir())
+	p := filepath.Join(t.TempDir(), "no-such-manifest.json")
+	var out strings.Builder
+	code := Run([]string{"--dry-run", "--manifest", p}, &out)
+	if code != 2 {
+		t.Fatalf("Run(--dry-run) with a missing manifest = %d, want 2", code)
+	}
+	got := out.String()
+	if !strings.Contains(got, "error:") || !strings.Contains(got, "--refresh") {
+		t.Errorf("output %q does not report the missing manifest with a --refresh hint", got)
+	}
+}
+
+func TestBundleSelection(t *testing.T) {
+	// Ports the three Python selection tests plus the exact-key rule:
+	// a needle equal to a bundle key selects by key, never by name.
+	t.Setenv("HOME", t.TempDir())
+	image := Bundle{Name: "Image Comics in the '10s", Key: keyA, Products: []Product{
+		{Name: "Year One", Item: 1, Files: []File{
+			{Name: "yearone.pdf", Fmt: "PDF", SizeBytes: 9010728},
+		}},
+	}}
+	other := Bundle{Name: "Other Bundle", Key: keyB}
+
+	t.Run("name substring selects one of two", func(t *testing.T) {
+		p := writeManifest(t, t.TempDir(), image, other)
+		var out strings.Builder
+		code := Run([]string{"--bundle", "10s", "--dry-run", "--manifest", p}, &out)
+		if code != 0 {
+			t.Fatalf("Run(--bundle 10s) = %d, want 0; output:\n%s", code, out.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "Image Comics in the '10s") {
+			t.Errorf("output %q does not name the selected bundle", got)
+		}
+		if strings.Contains(got, "Other Bundle") {
+			t.Errorf("output %q also lists the unselected bundle", got)
+		}
+		if !strings.Contains(got, "dry run: 1 bundles ->") {
+			t.Errorf("output %q does not count the selection as 1 bundle", got)
+		}
+	})
+
+	t.Run("exact key wins over the name path", func(t *testing.T) {
+		// The key appears in no bundle name, so only the exact-key
+		// rule can select it.
+		p := writeManifest(t, t.TempDir(), image, other)
+		var out strings.Builder
+		code := Run([]string{"--bundle", keyA, "--dry-run", "--manifest", p}, &out)
+		if code != 0 {
+			t.Fatalf("Run(--bundle <key>) = %d, want 0; output:\n%s", code, out.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "Image Comics in the '10s") {
+			t.Errorf("output %q does not name the key-selected bundle", got)
+		}
+		if strings.Contains(got, "Other Bundle") {
+			t.Errorf("output %q also lists the unselected bundle", got)
+		}
+	})
+
+	t.Run("unknown exits 2", func(t *testing.T) {
+		p := writeManifest(t, t.TempDir(), image, other)
+		var out strings.Builder
+		code := Run([]string{"--bundle", "zzz", "--dry-run", "--manifest", p}, &out)
+		if code != 2 {
+			t.Fatalf("Run(--bundle zzz) = %d, want 2", code)
+		}
+		if got, want := out.String(), "error: bundle 'zzz' not found\n"; got != want {
+			t.Errorf("Run(--bundle zzz) output = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("ambiguous substring exits 2", func(t *testing.T) {
+		// A substring matching two bundles must error, not guess.
+		p := writeManifest(t, t.TempDir(),
+			Bundle{Name: "Humble Comics: A", Key: keyA},
+			Bundle{Name: "Humble Comics: B", Key: keyB})
+		var out strings.Builder
+		code := Run([]string{"--bundle", "Comics", "--dry-run", "--manifest", p}, &out)
+		if code != 2 {
+			t.Fatalf("Run(--bundle Comics) = %d, want 2", code)
+		}
+		got := out.String()
+		if !strings.Contains(got, "matches 2") {
+			t.Errorf("output %q does not report the match count", got)
+		}
+		if !strings.Contains(got, "Humble Comics: A, Humble Comics: B") {
+			t.Errorf("output %q does not list the matched names", got)
+		}
+	})
+}
+
+func TestFormatsEmptyExits2(t *testing.T) {
+	// The formats check fires after the manifest loads and before any
+	// View is built: an empty request is a setup error, never a
+	// 0-everywhere report that reads as success.
+	t.Setenv("HOME", t.TempDir())
+	p := writeManifest(t, t.TempDir(), Bundle{Name: "Math", Key: keyA})
+	var out strings.Builder
+	code := Run([]string{"--dry-run", "--formats", " , ", "--manifest", p}, &out)
+	if code != 2 {
+		t.Fatalf("Run(--dry-run, empty --formats) = %d, want 2", code)
+	}
+	if got, want := out.String(), "error: --formats must name at least one format\n"; got != want {
+		t.Errorf("Run(--dry-run, empty --formats) output = %q, want %q", got, want)
+	}
+}
+
+func TestStatusReportsRemaining(t *testing.T) {
+	// R6 pin: status reads the cache and the disk only. Fresh HOME
+	// (no cookie file) and a stripped PATH (no humble-cli) prove the
+	// mode never resolves a cookie or checks the tool: either would
+	// exit 2 here, not 1 or 0.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "")
+	t.Setenv("HB_COOKIE", "")
+
+	root := t.TempDir()
+	// Bundle A is complete on disk: both expected files exist at exact
+	// sizes under <out>/<name>. Bundle B has no folder at all.
+	dirA := filepath.Join(root, "Alpha Bundle")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirA, "alpha1.pdf"), make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirA, "alpha2.pdf"), make([]byte, 200), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := writeManifest(t, t.TempDir(),
+		Bundle{Name: "Alpha Bundle", Key: keyA, Products: []Product{
+			{Name: "Alpha Guide", Item: 1, Files: []File{
+				{Name: "alpha1.pdf", Fmt: "PDF", SizeBytes: 100},
+				{Name: "alpha2.pdf", Fmt: "PDF", SizeBytes: 200},
+			}},
+		}},
+		Bundle{Name: "Beta Bundle", Key: keyB, Products: []Product{
+			{Name: "Beta Guide", Item: 1, Files: []File{
+				{Name: "beta1.epub", Fmt: "EPUB", SizeBytes: 300},
+				{Name: "beta2.epub", Fmt: "EPUB", SizeBytes: 400},
+			}},
+		}},
+	)
+
+	t.Run("reports remaining and exits 1", func(t *testing.T) {
+		var out strings.Builder
+		code := Run([]string{"--status", "--manifest", p, "--out", root}, &out)
+		if code != 1 {
+			t.Fatalf("Run(--status) = %d, want 1; output:\n%s", code, out.String())
+		}
+		want := "Alpha Bundle: 2/2 files\n" +
+			"Beta Bundle: 0/2 files\n" +
+			"  remaining: beta1.epub\n" +
+			"  remaining: beta2.epub\n"
+		if got := out.String(); got != want {
+			t.Errorf("Run(--status) output = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("selection exits 0 when complete", func(t *testing.T) {
+		var out strings.Builder
+		code := Run([]string{"--status", "--bundle", "Alpha", "--manifest", p, "--out", root}, &out)
+		if code != 0 {
+			t.Fatalf("Run(--status --bundle Alpha) = %d, want 0; output:\n%s", code, out.String())
+		}
+		if got, want := out.String(), "Alpha Bundle: 2/2 files\n"; got != want {
+			t.Errorf("Run(--status --bundle Alpha) output = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("formats view exits 0", func(t *testing.T) {
+		// --formats pdf leaves A's pdf-only view complete and empties
+		// B's view. An empty view prints 0/0 and never fails the run
+		// (R11).
+		var out strings.Builder
+		code := Run([]string{"--status", "--formats", "pdf", "--manifest", p, "--out", root}, &out)
+		if code != 0 {
+			t.Fatalf("Run(--status --formats pdf) = %d, want 0; output:\n%s", code, out.String())
+		}
+		want := "Alpha Bundle: 2/2 files\n" + "Beta Bundle: 0/0 files\n"
+		if got := out.String(); got != want {
+			t.Errorf("Run(--status --formats pdf) output = %q, want %q", got, want)
+		}
+	})
+}

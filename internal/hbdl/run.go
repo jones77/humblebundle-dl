@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Run is the hbdl entry point. It parses args as a fresh flag set on
@@ -42,22 +43,48 @@ func Run(args []string, stdout io.Writer) int {
 		return 2
 	}
 
-	// The five flags above pin the full CLI surface now; the offline
-	// modes and the run loop consume them (Tasks 9 and 10).
-	_ = out
-	_ = formats
-	_ = dryRun
-	_ = bundle
-	_ = status
+	// The five flags above pin the full CLI surface; the offline modes
+	// below and the download run (Task 10) consume them.
 
 	if *refresh {
 		return runRefresh(*cookie, *cookieFile, *manifest, stdout)
 	}
-	// Interim stub: Tasks 9 and 10 implement the remaining modes. Until
-	// then a non-refresh invocation stays a setup error, so the
-	// exit-code contract holds.
-	fmt.Fprintln(stdout, "error: no mode implemented yet")
-	return 2
+	if !*dryRun && !*status {
+		// Interim stub: Task 10 implements the normal download run
+		// (manifest, selection, formats, then the download loop).
+		// Until then a no-mode invocation stays a setup error, so
+		// the exit-code contract holds.
+		fmt.Fprintln(stdout, "error: no mode implemented yet")
+		return 2
+	}
+
+	// Offline modes (--dry-run, --status): both work from the cached
+	// manifest and the download folders, so neither resolves a
+	// cookie, checks for humble-cli, or touches the network. The
+	// check order is fixed — manifest, selection, formats — and the
+	// empty-formats rejection must fire before any View is built:
+	// View on an empty format list filters every file out, so a
+	// status run would report 0/0 across the board and read as
+	// success.
+	m, err := LoadManifest(*manifest)
+	if err != nil {
+		fmt.Fprintf(stdout, "error: %v\n", err)
+		return 2
+	}
+	bundles, err := selectBundles(m.Bundles, *bundle)
+	if err != nil {
+		fmt.Fprintf(stdout, "error: %v\n", err)
+		return 2
+	}
+	formatList := parseFormats(*formats)
+	if len(formatList) == 0 {
+		fmt.Fprintln(stdout, "error: --formats must name at least one format")
+		return 2
+	}
+	if *dryRun {
+		return runDryRun(bundles, formatList, *out, stdout)
+	}
+	return runStatus(bundles, formatList, *out, stdout)
 }
 
 // runRefresh fetches the live library into the manifest cache: the
@@ -103,4 +130,133 @@ func runRefresh(cookieArg, cookieFile, manifestPath string, stdout io.Writer) in
 	}
 	fmt.Fprintf(stdout, "refreshed %d bundles -> %s\n", len(bundles), manifestPath)
 	return 0
+}
+
+// selectBundles applies the --bundle flag to the manifest rows. An
+// empty needle keeps every bundle. Otherwise an exact key match wins;
+// with no key match the needle is a case-insensitive name substring.
+// Zero matches and several matches are both setup errors — an
+// ambiguous substring must never pick silently. The error text is
+// fixed copy from hb_download.py.
+func selectBundles(all []Bundle, needle string) ([]Bundle, error) {
+	if needle == "" {
+		return all, nil
+	}
+	var matches []Bundle
+	for _, b := range all {
+		if b.Key == needle {
+			matches = append(matches, b)
+		}
+	}
+	if len(matches) == 0 {
+		lower := strings.ToLower(needle)
+		for _, b := range all {
+			if strings.Contains(strings.ToLower(b.Name), lower) {
+				matches = append(matches, b)
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("bundle '%s' not found", needle)
+	}
+	if len(matches) > 1 {
+		names := make([]string, len(matches))
+		for i, b := range matches {
+			names[i] = b.Name
+		}
+		return nil, fmt.Errorf("bundle '%s' matches %d bundles: %s",
+			needle, len(matches), strings.Join(names, ", "))
+	}
+	return matches, nil
+}
+
+// parseFormats splits the --formats flag: comma-separated, trimmed,
+// lowercased, empties dropped. View membership already lowercases on
+// both sides; the tokens are lowercased here too so the dry-run
+// header prints what the request effectively asks for.
+func parseFormats(spec string) []string {
+	var formats []string
+	for _, f := range strings.Split(spec, ",") {
+		f = strings.ToLower(strings.TrimSpace(f))
+		if f != "" {
+			formats = append(formats, f)
+		}
+	}
+	return formats
+}
+
+// runDryRun prints the download plan from the cache and returns 0.
+// Ruling H: the per-bundle counts cover ALL manifest rows, not the
+// --formats view — the header already shows the request, and the plan
+// must stay a faithful picture of the whole cache. Offline by
+// construction: no cookie, no tool check, no network. Ports the
+// --dry-run block of hb_download.py's main.
+func runDryRun(bundles []Bundle, formats []string, out string, stdout io.Writer) int {
+	fmt.Fprintf(stdout, "dry run: %d bundles -> %s, formats=[%s]\n",
+		len(bundles), out, strings.Join(formats, " "))
+	for _, b := range bundles {
+		// First-seen order keeps the count line deterministic; a Go
+		// map alone would iterate in random order.
+		var order []string
+		counts := make(map[string]int)
+		for _, p := range b.Products {
+			for _, f := range p.Files {
+				if counts[f.Fmt] == 0 {
+					order = append(order, f.Fmt)
+				}
+				counts[f.Fmt]++
+			}
+		}
+		if len(order) > 0 {
+			var tokens []string
+			for _, f := range order {
+				tokens = append(tokens, fmt.Sprintf("%s:%d", f, counts[f]))
+			}
+			fmt.Fprintf(stdout, "  %s  key=%s  %s\n", b.Name, b.Key, strings.Join(tokens, " "))
+		} else {
+			// Keys-only purchase: no files to count, so the line
+			// ends at the key.
+			fmt.Fprintf(stdout, "  %s  key=%s\n", b.Name, b.Key)
+		}
+	}
+	return 0
+}
+
+// runStatus reports per-bundle progress from the disk. For each
+// selected bundle it scans <out>/<name> (Name is already the
+// ":"->"_" folder-continuity form), counts the view files that are
+// Complete, prints the D/T line, then lists each remaining file in
+// Product.Remaining order, product by product. A bundle whose view
+// is empty — a keys-only purchase, or --formats that match nothing —
+// prints its 0/0 line and never fails the run (R11: never an error).
+// Exit 0 iff every selected bundle is complete. Offline by
+// construction: no cookie, no tool check, no network.
+func runStatus(bundles []Bundle, formats []string, out string, stdout io.Writer) int {
+	allComplete := true
+	for _, b := range bundles {
+		view := b.View(formats)
+		found := ScanFound(filepath.Join(out, b.Name))
+		done, total := 0, 0
+		for _, p := range view {
+			for _, f := range p.Files {
+				total++
+				if f.Complete(found) {
+					done++
+				}
+			}
+		}
+		fmt.Fprintf(stdout, "%s: %d/%d files\n", b.Name, done, total)
+		for _, p := range view {
+			for _, f := range p.Remaining(found) {
+				fmt.Fprintf(stdout, "  remaining: %s\n", f.Name)
+			}
+		}
+		if done < total {
+			allComplete = false
+		}
+	}
+	if allComplete {
+		return 0
+	}
+	return 1
 }
