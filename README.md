@@ -65,7 +65,7 @@ go build ./cmd/hbdl
 
 ```bash
 ./hbdl --refresh                # fetch the library; rebuild the cache
-./hbdl --status                 # offline: downloaded vs remaining per bundle
+./hbdl --status                 # offline: done/total counts, plus remaining file names
 ./hbdl --dry-run                # offline: show the plan from the cache
 ./hbdl                          # download + verify, one call per product
 ./hbdl --bundle <key-or-name>   # one bundle (exact key or name substring)

@@ -66,6 +66,7 @@ transfer belongs to one humble-cli call per product.
   prints that copy only. `TestRunAuthFailureNoCookieLeak` enforces the
   rule; keep it passing.
 - There is no `--out`/`-o` flag. It writes under its process cwd.
+  Without `-c` it nests `<BundleHumanName>/<ProductHumanName>/<file>`.
   With `-c` (cur-dir): `<ProductHumanName>/<file>`. hbdl uses `-c` and
   sets cwd to a per-bundle folder named from the sanitized bundle title
   (the index title with `:` replaced by `_`). Do not "simplify" this by
@@ -178,9 +179,9 @@ transfer belongs to one humble-cli call per product.
   Godot courses, Earthsea) print `<name>: no downloadable files;
   skipped` by design. Do not turn that into an error.
 - `--status` is offline: manifest plus disk only. No cookie, no
-  network, no humble-cli check. It prints per bundle the downloaded
-  count, the remaining count, and each remaining file by name. Exit 0
-  only when every selected bundle is complete.
+  network, no humble-cli check. It prints per bundle the done and total
+  counts, then each remaining file by name. Exit 0 only when every
+  selected bundle is complete.
 - `--dry-run` is offline too: it prints the plan from the cache and
   returns 0.
 
