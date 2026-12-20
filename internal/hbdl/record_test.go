@@ -87,14 +87,20 @@ func TestProductRemainingNames(t *testing.T) {
 func TestStrayFilesIgnored(t *testing.T) {
 	// Extra files — a foreign format and same-format strays — match
 	// no expected row, so they cannot mask a missing file, and their
-	// presence never breaks an otherwise complete product. b.pdf sits
-	// in a subfolder: the record matches by name anywhere under the
-	// bundle folder, as humble-cli writes under product subfolders.
-	// Ports test_stray_files_do_not_inflate_counts and
+	// presence never breaks an otherwise complete product. d.pdf and
+	// c.epub stay absent while extra1.pdf/extra2.pdf sit on disk at
+	// full size: a lenient same-extension matcher would wrongly read
+	// those strays as the missing pdf row — the disk name comes from
+	// the signed URL, the manifest name from the page parse, so lenient
+	// matching is a plausible future refactor this test must survive.
+	// b.pdf sits in a subfolder: the record matches by name anywhere
+	// under the bundle folder, as humble-cli writes under product
+	// subfolders. Ports test_stray_files_do_not_inflate_counts and
 	// test_overcount_does_not_mask_undercount.
 	p := Product{Name: "Go in Action", Item: 1, Files: []File{
 		{Name: "a.pdf", Fmt: "PDF", SizeBytes: 10},
 		{Name: "b.pdf", Fmt: "PDF", SizeBytes: 10},
+		{Name: "d.pdf", Fmt: "PDF", SizeBytes: 10},
 		{Name: "c.epub", Fmt: "EPUB", SizeBytes: 10},
 	}}
 	dir := t.TempDir()
@@ -105,11 +111,19 @@ func TestStrayFilesIgnored(t *testing.T) {
 	writeFound(t, dir, "notes.txt", 3)
 	found := ScanFound(dir)
 	if p.Complete(found) {
-		t.Errorf("Complete = true with c.epub missing, want false")
+		t.Errorf("Complete = true with d.pdf and c.epub missing, want false")
 	}
-	if rem := p.Remaining(found); len(rem) != 1 || rem[0].Name != "c.epub" {
-		t.Errorf("Remaining = %v, want exactly [c.epub]: strays must not mask the missing file", rem)
+	rem := p.Remaining(found)
+	if len(rem) != 2 {
+		t.Fatalf("Remaining has %d files, want 2", len(rem))
 	}
+	for i, want := range []string{"d.pdf", "c.epub"} {
+		if rem[i].Name != want {
+			t.Errorf("Remaining[%d].Name = %q, want %q (manifest order): same-format strays must not complete the missing rows",
+				i, rem[i].Name, want)
+		}
+	}
+	writeFound(t, dir, "d.pdf", 10)
 	writeFound(t, dir, "c.epub", 10)
 	if !p.Complete(ScanFound(dir)) {
 		t.Errorf("Complete = false with every expected file at size, want true despite strays")
